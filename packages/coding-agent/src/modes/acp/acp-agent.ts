@@ -78,6 +78,7 @@ import { MCPManager } from "../../mcp/manager";
 import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
 import type { MCPServerConfig } from "../../mcp/types";
 import { loadAllExtensions } from "../../modes/components/extensions/state-manager";
+import type { ContextUsage } from "../view-model/status-line/types";
 import { normalizePlanTitle, type PlanApprovalDetails, resolveApprovedPlan } from "../../plan-mode/approved-plan";
 import { prePlanJournalData, readPrePlanJournalData } from "../../plan-mode/journal";
 import { resolvePlanModelTransition } from "../../plan-mode/model-transition";
@@ -1450,11 +1451,17 @@ export class AcpAgent implements Agent {
 	#trackPromptEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
 		const turn = record.promptTurn;
 		if (!turn) return;
+		// Sample usage synchronously at arrival: a handler that starts later could
+		// otherwise report a figure a back-to-back event already advanced.
+		const usageSnapshot =
+			(event.type === "message_end" && event.message.role === "assistant") || event.type === "auto_compaction_end"
+				? record.session.getContextUsage()
+				: undefined;
 		if (event.type === "agent_end")
 			turn.latestTerminalOutcome = this.#resolvePromptOutcome(event, turn.cancelRequested);
 		// Only one terminal handler settles the prompt; it drains the others without waiting on itself.
 		const owner = event.type === "agent_end" && turn.settlementHandler === undefined;
-		const handling = this.#handlePromptEvent(record, turn, event, owner).catch((error: unknown) => {
+		const handling = this.#handlePromptEvent(record, turn, event, owner, usageSnapshot).catch((error: unknown) => {
 			logger.warn("ACP prompt event handler failed", { error });
 		});
 		if (owner) turn.settlementHandler = handling;
@@ -2304,6 +2311,7 @@ export class AcpAgent implements Agent {
 		promptTurn: PromptTurnState,
 		event: AgentSessionEvent,
 		settlementOwner: boolean,
+		usageSnapshot?: ContextUsage,
 	): Promise<void> {
 		if (record.promptTurn !== promptTurn || promptTurn.settled || promptTurn.cancelRequested) {
 			return;
@@ -2373,6 +2381,12 @@ export class AcpAgent implements Agent {
 		if (!this.#canDeliver(record, promptTurn)) return;
 		if (event.type === "tool_execution_end") {
 			record.toolArgsById.delete(event.toolCallId);
+		}
+		if (
+			(event.type === "message_end" && event.message.role === "assistant") ||
+			event.type === "auto_compaction_end"
+		) {
+			await this.#emitUsageUpdate(record, promptTurn, usageSnapshot);
 		}
 		this.#clearLiveAssistantMessageAfterEvent(record, event);
 
@@ -3229,30 +3243,41 @@ export class AcpAgent implements Agent {
 	}
 
 	async #emitEndOfTurnUpdates(record: ManagedSessionRecord, promptTurn: PromptTurnState): Promise<void> {
-		const sessionId = record.protocolSessionId;
-
-		const contextUsage = record.session.getContextUsage();
-		if (contextUsage) {
-			const cost = await this.#sessionTreeCost(record);
-			if (!this.#canDeliver(record, promptTurn)) return;
-			await this.#connection.sessionUpdate({
-				sessionId,
-				update: {
-					sessionUpdate: "usage_update",
-					size: contextUsage.contextWindow,
-					used: contextUsage.tokens ?? 0,
-					cost: cost > 0 ? { amount: cost, currency: "USD" } : undefined,
-				},
-			});
-		}
+		await this.#emitUsageUpdate(record, promptTurn);
 
 		if (!this.#canDeliver(record, promptTurn)) return;
 		await this.#connection.sessionUpdate({
-			sessionId,
+			sessionId: record.protocolSessionId,
 			update: {
 				sessionUpdate: "session_info_update",
 				title: record.session.sessionName,
 				updatedAt: new Date().toISOString(),
+			},
+		});
+	}
+
+	/**
+	 * Send the current context figure as `usage_update` (issue #12667). Also
+	 * called after each assistant message and each auto-compaction so long
+	 * prompts don't leave ACP clients meter-blind for hours; the schema allows
+	 * the notification mid-prompt and the end-of-turn send stays as-is.
+	 */
+	async #emitUsageUpdate(
+		record: ManagedSessionRecord,
+		promptTurn: PromptTurnState,
+		usageSnapshot?: ContextUsage,
+	): Promise<void> {
+		const contextUsage = usageSnapshot ?? record.session.getContextUsage();
+		if (!contextUsage) return;
+		const cost = await this.#sessionTreeCost(record);
+		if (!this.#canDeliver(record, promptTurn)) return;
+		await this.#connection.sessionUpdate({
+			sessionId: record.protocolSessionId,
+			update: {
+				sessionUpdate: "usage_update",
+				size: contextUsage.contextWindow,
+				used: contextUsage.tokens ?? 0,
+				cost: cost > 0 ? { amount: cost, currency: "USD" } : undefined,
 			},
 		});
 	}
