@@ -68,6 +68,7 @@ import { MCPManager } from "../../mcp/manager";
 import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
 import type { MCPServerConfig } from "../../mcp/types";
 import { loadAllExtensions } from "../../modes/components/extensions/state-manager";
+import type { ContextUsage } from "../view-model/status-line/types";
 import { normalizePlanTitle, type PlanApprovalDetails, resolveApprovedPlan } from "../../plan-mode/approved-plan";
 import { prePlanJournalData, readPrePlanJournalData } from "../../plan-mode/journal";
 import { resolvePlanModelTransition } from "../../plan-mode/model-transition";
@@ -425,6 +426,8 @@ type ManagedSessionRecord = {
 	liveMessageProgress: { textEmitted: boolean; thoughtEmitted: boolean } | undefined;
 	toolArgsById: Map<string, unknown>;
 	openToolCallIds: Set<string>;
+	/** Calls whose `tool_execution_end` arrived but whose queued handler has not run yet. */
+	endedToolCallIds: Set<string>;
 	extensionsConfigured: boolean;
 	// Capture at registration, independently of prompt turns. Delivery opens
 	// after the bootstrap guard or a client prompt proves the session is known.
@@ -434,6 +437,8 @@ type ManagedSessionRecord = {
 	pendingLifetimeNotifications: AcpLifetimeNotification[] | undefined;
 	closedError: RequestError | undefined;
 	promptEventHandlers: Set<Promise<void>>;
+	/** Tail of the per-record handler chain; events are handled in arrival order. */
+	promptEventChain: Promise<void> | undefined;
 	extensionUserMessageTasks: Set<Promise<void>>;
 };
 
@@ -1419,13 +1424,33 @@ export class AcpAgent implements Agent {
 	}
 
 	#trackPromptEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
-		const handling = this.#handlePromptEvent(record, event).catch((error: unknown) => {
+		// Handlers run in arrival order: a later event (notably agent_end)
+		// must not overtake an earlier one and settle the turn first, which
+		// would make the earlier handler return early and drop its updates.
+		// The emitter still never waits; only relative order is guaranteed.
+		// Usage is sampled here, synchronously at arrival: chained handlers
+		// start later, by which time a back-to-back event could already have
+		// advanced the session and every update would report the latest figure.
+		const usageSnapshot =
+			(event.type === "message_end" && event.message.role === "assistant") || event.type === "auto_compaction_end"
+				? record.session.getContextUsage()
+				: undefined;
+		// Track open calls at arrival: a cancel that lands before the queued handlers
+		// run must fail the calls still running, not report a finished call as failed.
+		if (event.type === "tool_execution_end") {
+			record.openToolCallIds.delete(event.toolCallId);
+			record.endedToolCallIds.add(event.toolCallId);
+		}
+		const previous = record.promptEventChain ?? Promise.resolve();
+		const handling = previous.then(() => this.#handlePromptEvent(record, event, usageSnapshot));
+		const guarded = handling.catch((error: unknown) => {
 			logger.warn("ACP prompt event handler failed", { error });
 		});
-		record.promptEventHandlers.add(handling);
-		void handling.finally(() => {
-			record.promptEventHandlers.delete(handling);
+		record.promptEventHandlers.add(guarded);
+		void guarded.finally(() => {
+			record.promptEventHandlers.delete(guarded);
 		});
+		record.promptEventChain = guarded;
 	}
 
 	async #waitForPromptEventHandlers(record: ManagedSessionRecord): Promise<void> {
@@ -1656,6 +1681,7 @@ export class AcpAgent implements Agent {
 		promptTurn.unsubscribe?.();
 		const openToolCallIds = [...record.openToolCallIds];
 		record.openToolCallIds.clear();
+		record.endedToolCallIds.clear();
 		record.toolArgsById.clear();
 		const notifyOpenTools = Promise.allSettled(
 			openToolCallIds.map(toolCallId =>
@@ -2066,10 +2092,12 @@ export class AcpAgent implements Agent {
 			liveMessageProgress: undefined,
 			toolArgsById: new Map(),
 			openToolCallIds: new Set(),
+			endedToolCallIds: new Set(),
 			extensionsConfigured: false,
 			closedError: undefined,
 			promptEventHandlers: new Set(),
 			pendingPromptDispatches: [],
+			promptEventChain: undefined,
 			extensionUserMessageTasks: new Set(),
 			lifetimeUnsubscribe: undefined,
 			commandMetadataUnsubscribe: undefined,
@@ -2205,7 +2233,11 @@ export class AcpAgent implements Agent {
 		return storedSession.path;
 	}
 
-	async #handlePromptEvent(record: ManagedSessionRecord, event: AgentSessionEvent): Promise<void> {
+	async #handlePromptEvent(
+		record: ManagedSessionRecord,
+		event: AgentSessionEvent,
+		usageSnapshot?: ContextUsage,
+	): Promise<void> {
 		const promptTurn = record.promptTurn;
 		if (!promptTurn || promptTurn.settled || promptTurn.cancelRequested) {
 			return;
@@ -2237,12 +2269,16 @@ export class AcpAgent implements Agent {
 			resolveImageData: resolveImageDataForAcp,
 		})) {
 			if (notification.update.sessionUpdate === "tool_call") {
-				record.openToolCallIds.add(notification.update.toolCallId);
+				// Its end already arrived behind this queued handler; the call is not open.
+				if (!record.endedToolCallIds.has(notification.update.toolCallId)) {
+					record.openToolCallIds.add(notification.update.toolCallId);
+				}
 			} else if (
 				notification.update.sessionUpdate === "tool_call_update" &&
 				(notification.update.status === "completed" || notification.update.status === "failed")
 			) {
 				record.openToolCallIds.delete(notification.update.toolCallId);
+				record.endedToolCallIds.delete(notification.update.toolCallId);
 			}
 			const delivery = this.#connection.sessionUpdate(notification);
 			if (streamedAssistantError) {
@@ -2259,6 +2295,12 @@ export class AcpAgent implements Agent {
 		}
 		if (event.type === "tool_execution_end") {
 			record.toolArgsById.delete(event.toolCallId);
+		}
+		if (
+			(event.type === "message_end" && event.message.role === "assistant") ||
+			event.type === "auto_compaction_end"
+		) {
+			await this.#emitUsageUpdate(record, usageSnapshot);
 		}
 		this.#clearLiveAssistantMessageAfterEvent(record, event);
 
@@ -2435,6 +2477,7 @@ export class AcpAgent implements Agent {
 		promptTurn.settled = true;
 		promptTurn.unsubscribe?.();
 		record.openToolCallIds.clear();
+		record.endedToolCallIds.clear();
 		record.toolArgsById.clear();
 		// Keep the slot occupied until cancel cleanup finishes — `#runCancelCleanup`
 		// evicts the slot in its finally block once both flags say it's safe.
@@ -3090,28 +3133,35 @@ export class AcpAgent implements Agent {
 	}
 
 	async #emitEndOfTurnUpdates(record: ManagedSessionRecord): Promise<void> {
-		const sessionId = record.protocolSessionId;
-
-		const contextUsage = record.session.getContextUsage();
-		if (contextUsage) {
-			const cost = await this.#sessionTreeCost(record);
-			await this.#connection.sessionUpdate({
-				sessionId,
-				update: {
-					sessionUpdate: "usage_update",
-					size: contextUsage.contextWindow,
-					used: contextUsage.tokens ?? 0,
-					cost: cost > 0 ? { amount: cost, currency: "USD" } : undefined,
-				},
-			});
-		}
+		await this.#emitUsageUpdate(record);
 
 		await this.#connection.sessionUpdate({
-			sessionId,
+			sessionId: record.protocolSessionId,
 			update: {
 				sessionUpdate: "session_info_update",
 				title: record.session.sessionName,
 				updatedAt: new Date().toISOString(),
+			},
+		});
+	}
+
+	/**
+	 * Send the current context figure as `usage_update` (issue #12667). Also
+	 * called after each assistant message and each auto-compaction so long
+	 * prompts don't leave ACP clients meter-blind for hours; the schema allows
+	 * the notification mid-prompt and the end-of-turn send stays as-is.
+	 */
+	async #emitUsageUpdate(record: ManagedSessionRecord, usageSnapshot?: ContextUsage): Promise<void> {
+		const contextUsage = usageSnapshot ?? record.session.getContextUsage();
+		if (!contextUsage) return;
+		const cost = await this.#sessionTreeCost(record);
+		await this.#connection.sessionUpdate({
+			sessionId: record.protocolSessionId,
+			update: {
+				sessionUpdate: "usage_update",
+				size: contextUsage.contextWindow,
+				used: contextUsage.tokens ?? 0,
+				cost: cost > 0 ? { amount: cost, currency: "USD" } : undefined,
 			},
 		});
 	}
