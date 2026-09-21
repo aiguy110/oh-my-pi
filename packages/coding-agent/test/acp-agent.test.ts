@@ -66,6 +66,7 @@ import {
 	zPromptResponse,
 	zSessionNotification,
 } from "@oh-my-pi/pi-utils/acp";
+import type { ContextUsage } from "../src/modes/view-model/status-line/types";
 import { TOOL_NAME as DELAYED_MCP_TOOL_NAME } from "./fixtures/delayed-tool-mcp";
 import { createTestSession, disposeTestSessions, harnessDir } from "./helpers/t-agent-session-7";
 
@@ -222,6 +223,10 @@ class FakeAgentSession {
 			awaitBackgroundRefresh: async () => {},
 			...(this.authStorage ? { authStorage: this.authStorage } : {}),
 		};
+	}
+
+	listeners(): Array<(event: AgentSessionEvent) => void> {
+		return [...this.#listeners];
 	}
 
 	emit(...events: object[]): void {
@@ -2984,4 +2989,70 @@ describe("ACP agent MCP server configuration (late-connecting servers)", () => {
 			database.close();
 		}
 	}, 20_000);
+});
+
+describe("ACP per-message usage updates (issue #12667)", () => {
+	it("emits usage_update after each assistant message and compaction", async () => {
+		const seen: number[] = [];
+		const allSeen = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			sessionUpdateHook: notification => {
+				const inner: unknown = notification.update;
+				if (
+					typeof inner === "object" &&
+					inner !== null &&
+					"sessionUpdate" in inner &&
+					inner.sessionUpdate === "usage_update" &&
+					"used" in inner &&
+					typeof inner.used === "number"
+				) {
+					seen.push(inner.used);
+					if (seen.length >= 4) allSeen.resolve();
+				}
+			},
+		});
+		const created = await harness.agent.newSession({ cwd: harness.cwdA, mcpServers: [] });
+		const session = harness.findSession(created.sessionId);
+		if (!session) throw new Error("session not registered");
+
+		let usedTokens = 0;
+		spyOn(session, "getContextUsage").mockImplementation((): ContextUsage | undefined => ({
+			contextWindow: 1000,
+			tokens: usedTokens,
+			percent: usedTokens / 10,
+		}));
+		const msg1 = makeAssistantMessage("First answer.");
+		const msg2 = makeAssistantMessage("Second answer.");
+		session.prompt = async (): Promise<boolean> => {
+			session.isStreaming = true;
+			// Production Agent#emit is fire-and-forget: invoke listeners without
+			// awaiting so back-to-back events interleave like the live session.
+			// Each handler snapshots usage synchronously at entry, so the
+			// per-message figures hold regardless of delivery interleaving.
+			const fire = (event: AgentSessionEvent): void => {
+				for (const listener of session.listeners()) {
+					listener(event);
+				}
+			};
+			usedTokens = 100;
+			fire({ type: "message_end", message: msg1 });
+			usedTokens = 200;
+			fire({ type: "message_end", message: msg2 });
+			fire({
+				type: "auto_compaction_end",
+				action: "context-full",
+				result: undefined,
+				aborted: false,
+				willRetry: false,
+			});
+			usedTokens = 50;
+			fire({ type: "agent_end", messages: [msg1, msg2] });
+			session.isStreaming = false;
+			return true;
+		};
+
+		await harness.agent.prompt({ sessionId: created.sessionId, prompt: [{ type: "text", text: "Go" }] });
+		await allSeen.promise;
+		expect(seen).toEqual([100, 200, 200, 50]);
+	});
 });
