@@ -1402,7 +1402,7 @@ export class SessionTools {
 						// remains per-call, even after the client selects Always allow.
 						cacheable = !acpResolved.override;
 					}
-					const permissionIntent = getPermissionIntent(target.name, args);
+					const permissionIntent = getPermissionIntent(target.name, args, this.#host.sessionManager.getCwd());
 					if (!permissionIntent) {
 						return await target.execute(toolCallId, args as never, signal, onUpdate, ctx as never);
 					}
@@ -1419,7 +1419,14 @@ export class SessionTools {
 					// Short-circuit on persisted decisions.
 					const persisted = cacheable ? this.#acpPermissionDecisions.get(permissionIntent.cacheKey) : undefined;
 					if (persisted === "reject_always") {
-						throw new ToolError(`Tool call rejected by user (preference)`);
+						// Name what the remembered decision covers. Without it the message is
+						// indistinguishable from a fresh refusal, so a model that was told to
+						// stop retrying keeps retrying the same command.
+						throw new ToolError(
+							permissionIntent.preferenceScope
+								? `Tool call rejected by user (preference: ${permissionIntent.preferenceScope})`
+								: `Tool call rejected by user (preference)`,
+						);
 					}
 					if (signal?.aborted) {
 						throw new ToolAbortError("Permission request cancelled");
