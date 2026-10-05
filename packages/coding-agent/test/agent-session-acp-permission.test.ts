@@ -747,6 +747,102 @@ it.each<[string, ClientBridgePermissionOutcome, RegExp]>([
 	expect(bashTool.executeCalls).toBe(0);
 });
 
+// Always allow / Always reject are remembered per bash command: the same
+// command skips the bridge, a different one asks again.
+
+it("allow_always: caches the decision for the command it was given and calls the bridge only once", async () => {
+	const bashTool = makeFakeTool("bash");
+	const bridge = makeBridge(selected("allow_always"));
+	await gate([bashTool], bridge);
+
+	await run("bash", { command: "npm test" });
+	await run("bash", { command: "npm test" });
+
+	expect(bridge.requests).toHaveLength(1);
+	expect(bashTool.executeCalls).toBe(2);
+});
+
+it("allow_always: a different command is not covered by the remembered decision", async () => {
+	// The reported failure: the cache was keyed on the tool name alone, so one
+	// "Always allow" answered for every later bash call in the session.
+	const bashTool = makeFakeTool("bash");
+	const bridge = makeBridge(selected("allow_always"));
+	await gate([bashTool], bridge);
+
+	await run("bash", { command: "npm test" });
+	await run("bash", { command: "git status" });
+	await run("bash", { command: "npm test" });
+
+	expect(bridge.requests).toHaveLength(2);
+	expect(bashTool.executeCalls).toBe(3);
+});
+
+it("allow_always: a command that differs in whitespace or line endings asks again", async () => {
+	// Exact bytes key the decision: trailing spaces and \r\n change what the
+	// shell runs, so each spelling is a decision of its own.
+	const bashTool = makeFakeTool("bash");
+	const bridge = makeBridge(selected("allow_always"));
+	await gate([bashTool], bridge);
+
+	await run("bash", { command: "npm test" });
+	await run("bash", { command: "  npm test  " });
+	await run("bash", { command: 'printf "<%s>" build\r\n' });
+	await run("bash", { command: 'printf "<%s>" build\n' });
+
+	expect(bridge.requests).toHaveLength(4);
+	expect(bashTool.executeCalls).toBe(4);
+});
+
+it("allow_always: the same command in a different directory asks again", async () => {
+	// The working directory is part of the grant: `rm -rf build` in a sandbox
+	// must not spend the approval given for the repository checkout.
+	const bashTool = makeFakeTool("bash");
+	const bridge = makeBridge(selected("allow_always"));
+	await gate([bashTool], bridge);
+	const otherCwd = `${tempDir.path()}-other`;
+
+	await run("bash", { command: "rm -rf build" });
+	await run("bash", { command: "rm -rf build", cwd: otherCwd });
+	await run("bash", { command: "rm -rf build", cwd: otherCwd });
+
+	expect(bridge.requests).toHaveLength(2);
+	expect(bashTool.executeCalls).toBe(3);
+});
+
+it("reject_always: the remembered denial names the command it applies to", async () => {
+	// A bare "(preference)" is indistinguishable from a fresh refusal, so the
+	// model retries the identical command.
+	const bashTool = makeFakeTool("bash");
+	await gate([bashTool], makeBridge(selected("reject_always")));
+
+	await expect(run("bash", { command: "rm -rf build" })).rejects.toThrow(/rejected by user/);
+	await expect(run("bash", { command: "rm -rf build" })).rejects.toThrow(
+		/rejected by user \(preference: `rm -rf build`\)/,
+	);
+	expect(bashTool.executeCalls).toBe(0);
+});
+
+it("reject_always: a different command is still asked about after one command was rejected", async () => {
+	const bashTool = makeFakeTool("bash");
+	const bridge = makeBridge(selected("reject_always"));
+	await gate([bashTool], bridge);
+
+	for (const command of ["rm -rf build", "ls"]) {
+		await expect(run("bash", { command })).rejects.toThrow(/rejected by user/);
+	}
+
+	// `ls` was never answered, so the decision for `rm -rf build` must not deny it.
+	const asked = bridge.requests.map(request => {
+		const raw: unknown = request.rawInput;
+		if (raw !== null && typeof raw === "object" && "command" in raw && typeof raw.command === "string") {
+			return raw.command;
+		}
+		return null;
+	});
+	expect(asked).toEqual(["rm -rf build", "ls"]);
+	expect(bashTool.executeCalls).toBe(0);
+});
+
 it.each<["allow_always" | "reject_always", "new" | "switch"]>([
 	["allow_always", "new"],
 	["allow_always", "switch"],
