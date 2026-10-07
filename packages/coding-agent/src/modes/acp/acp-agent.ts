@@ -3776,8 +3776,9 @@ export class AcpAgent implements Agent {
 			return run;
 		};
 		manager.setOnToolsChanged(() => {
-			// Failures are logged once via the stored chain's catch above.
-			enqueueMcpToolsRefresh().catch(() => {});
+			// The manager reports a server connected only after its queued prompt
+			// refresh settles, so an ACP client can wait for it before prompting.
+			return enqueueMcpToolsRefresh().catch(() => {});
 		});
 		// Honor the user's startup window like the interactive path does
 		// (`sdk.ts`); `OMP_MCP_STARTUP_TIMEOUT_MS` still takes precedence.
