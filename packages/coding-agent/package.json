@@ -573,6 +573,7 @@
 		"gen:tool-views": "bun --cwd=../collab-web run gen:tool-views",
 		"gen:rpc": "bun scripts/gen-rpc/index.ts",
 		"prepack": "bun run gen:export-viewer && bun run gen:bundle && bun run gen:tool-views",
+		"tandem:build": "bun ../../scripts/tandem-fetch-natives.ts",
 		"bench:guard": "bun scripts/bench-guard.ts"
 	},
 	"dependencies": {
