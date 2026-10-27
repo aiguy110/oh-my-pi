@@ -572,19 +572,20 @@ it("always-ask ACP bash: grants satisfy the inner prompt, patterns decide, persi
 	await expect(bash("echo denied-write")).rejects.toThrow(/blocked by tool policy/);
 	expect(asked()).toEqual([]);
 	await bash("echo probe-1");
+	await bash("echo probe-1");
 	await bash("echo probe-2");
-	// "Always allow" covers later ordinary commands, as before.
-	expect(asked()).toEqual(["echo probe-1"]);
+	// "Always allow" covers the same command again, not a different one.
+	expect(asked()).toEqual(["echo probe-1", "echo probe-2"]);
 	await bash("rm -rf /");
 	await bash("rm -rf /");
 	// Critical commands ask on every call, whatever was granted.
-	expect(asked()).toEqual(["echo probe-1", "rm -rf /", "rm -rf /"]);
-	expect(bashTool.executeCalls).toBe(5);
+	expect(asked()).toEqual(["echo probe-1", "echo probe-2", "rm -rf /", "rm -rf /"]);
+	expect(bashTool.executeCalls).toBe(6);
 	// An ordinary edit has no ACP grant, so it still faces the inner approval gate.
 	await expect(run("edit", { path: "/tmp/foo.ts" }, { ctx })).rejects.toThrow(
 		/requires approval but no interactive UI/,
 	);
-	expect(bridge.requests).toHaveLength(3);
+	expect(bridge.requests).toHaveLength(4);
 	expect(editTool.executeCalls).toBe(0);
 });
 
