@@ -122,6 +122,7 @@ class LazyFakeSession {
 	registerSessionChangeCallback = () => () => {};
 	getContextUsage = () => undefined;
 	getPlanModeState = () => undefined;
+	isAcpYolo = () => false;
 	getActiveToolNames = (): string[] => [];
 	getAllToolNames = (): string[] => [];
 	switchSession = async () => false;
