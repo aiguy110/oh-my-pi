@@ -416,6 +416,12 @@ class FakeAgentSession {
 	branch = async (_entryId: string) => ({ cancelled: false });
 	navigateTree = async (_targetId: string) => ({ cancelled: false });
 	subscribeCommandMetadataChanged = (_listener: () => void) => () => {};
+	acpYolo = false;
+	isAcpYolo = (): boolean => this.acpYolo;
+	setAcpYolo(enabled: boolean): void {
+		this.acpYolo = enabled;
+	}
+
 	setPlanModeState(state: PlanModeState | undefined): void {
 		this.planModeState = state;
 	}
@@ -875,13 +881,13 @@ describe("ACP agent", () => {
 			cfgPlanEnabled.set(Settings.instance, true),
 		);
 		expectAcpStructure(zNewSessionResponse, created);
-		expect(created.modes?.availableModes.map(mode => mode.id)).toEqual(["default", "plan"]);
+		expect(created.modes?.availableModes.map(mode => mode.id)).toEqual(["default", "plan", "yolo"]);
 		const modeConfig = created.configOptions?.find(option => option.id === "mode") as {
 			currentValue?: unknown;
 			options?: Array<{ value: string }>;
 		};
 		expect(modeConfig.currentValue).toBe("default");
-		expect(modeConfig.options?.map(option => option.value)).toEqual(["default", "plan"]);
+		expect(modeConfig.options?.map(option => option.value)).toEqual(["default", "plan", "yolo"]);
 
 		await harness.agent.setSessionMode({ sessionId, modeId: "plan" });
 		expect(session.planModeState).toMatchObject({
@@ -900,6 +906,18 @@ describe("ACP agent", () => {
 		await harness.agent.setSessionMode({ sessionId, modeId: "default" });
 		expect(session.planModeState).toBeUndefined();
 		expect(session.planProposalHandler).toBeUndefined();
+	});
+
+	it("yolo mode suppresses permission prompts, reports itself as current, and leaves on switching back", async () => {
+		const { harness, sessionId, session } = await openSession();
+		expect(session.isAcpYolo()).toBe(false);
+
+		await harness.agent.setSessionMode({ sessionId, modeId: "yolo" });
+		expect(session.isAcpYolo()).toBe(true);
+		expect(modeIds(harness)).toContain("yolo");
+
+		await harness.agent.setSessionMode({ sessionId, modeId: "default" });
+		expect(session.isAcpYolo()).toBe(false);
 	});
 
 	it("reports the configured plan model and restores the active model and effort on Default", async () => {
