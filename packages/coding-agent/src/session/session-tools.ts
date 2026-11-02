@@ -674,6 +674,8 @@ interface ToolCommandMountNoticeProjection {
 export class SessionTools {
 	readonly #host: SessionToolsHost;
 	#autoApprove: boolean;
+	/** ACP session-mode override of the startup yolo intent; `undefined` follows startup flags/settings. */
+	#acpYoloOverride: boolean | undefined;
 	#toolRegistry: Map<string, AgentTool>;
 	#createVibeTools: (() => AgentTool[]) | undefined;
 	#createThinkTool: SessionToolsOptions["createThinkTool"];
@@ -1764,7 +1766,10 @@ export class SessionTools {
 
 	/** Approval inputs as enforced: a permission-capable ACP client turns the implicit yolo default into `always-ask`. */
 	#resolveApproval(bridge: ClientBridge | undefined) {
-		const resolved = resolveApprovalFromContext({ settings: this.#host.settings, autoApprove: this.#autoApprove });
+		const resolved = resolveApprovalFromContext({
+			settings: this.#host.settings,
+			autoApprove: this.#acpYoloOverride ?? this.#autoApprove,
+		});
 		if (
 			resolved.approvalMode === "yolo" &&
 			bridge?.capabilities.requestPermission &&
@@ -1776,7 +1781,19 @@ export class SessionTools {
 		return resolved;
 	}
 
+	/** Whether ACP prompts are suppressed (startup --yolo/settings, or the ACP "yolo" session mode). */
+	isAcpYolo(): boolean {
+		return this.#isExplicitAutoApproveMode();
+	}
+
+	/** Switches the ACP "yolo" session mode on or off and re-wraps active tools to match. */
+	setAcpYolo(enabled: boolean): void {
+		this.#acpYoloOverride = enabled;
+		this.refreshAcpPermissionGates();
+	}
+
 	#isExplicitAutoApproveMode(): boolean {
+		if (this.#acpYoloOverride !== undefined) return this.#acpYoloOverride;
 		return (
 			this.#autoApprove ||
 			(cfgToolsApprovalMode.isConfigured(this.#host.settings) &&
