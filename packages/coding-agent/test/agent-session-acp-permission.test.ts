@@ -498,6 +498,37 @@ it("short-circuits non-bash tools.approval deny before toolInterceptor or ACP re
 	expect(editTool.executeCalls).toBe(0);
 });
 
+it("the ACP yolo session mode toggles the permission prompt for default-config sessions", async () => {
+	const bashTool = makeFakeTool("bash");
+	const bridge = makeBridge();
+	await gate([bashTool], bridge);
+	const bash = () => run("bash", { command: "echo hi" });
+
+	await bash();
+	expect(bridge.requests).toHaveLength(1);
+
+	session!.setAcpYolo(true);
+	expect(session!.isAcpYolo()).toBe(true);
+	await bash();
+	expect(bridge.requests).toHaveLength(1);
+
+	session!.setAcpYolo(false);
+	expect(session!.isAcpYolo()).toBe(false);
+	await bash();
+	expect(bridge.requests).toHaveLength(2);
+});
+
+it("leaving the ACP yolo mode re-enables prompts even when startup settings said yolo", async () => {
+	const bashTool = makeFakeTool("bash");
+	const bridge = makeBridge();
+	await gate([bashTool], bridge, { "tools.approvalMode": "yolo" });
+	expect(session!.isAcpYolo()).toBe(true);
+
+	session!.setAcpYolo(false);
+	await run("bash", { command: "echo hi" });
+	expect(bridge.requests).toHaveLength(1);
+});
+
 it("always-ask ACP bash: grants satisfy the inner prompt, patterns decide, persistent grants skip critical commands", async () => {
 	// In a real ACP session every registry tool is wrapped by ExtensionToolWrapper,
 	// then again by the ACP permission gate. Once the client has answered the
