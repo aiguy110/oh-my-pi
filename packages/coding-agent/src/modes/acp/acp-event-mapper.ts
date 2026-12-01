@@ -1193,18 +1193,17 @@ function extractReadableText(value: unknown): string | undefined {
 
 	const contentBlocks = getContentBlocks(value);
 	if (contentBlocks) {
+		// Structured text blocks were already emitted verbatim. Only look for
+		// readable text in blocks the structured text mapper did not handle.
 		const text = contentBlocks
-			.map(block => extractStructuredText(block))
+			.map(block => (getContentType(block) === "text" ? undefined : extractStructuredText(block)))
 			.filter((chunk): chunk is string => typeof chunk === "string" && chunk.length > 0)
 			.join("\n");
 		if (text.length > 0) {
 			return normalizeText(text);
 		}
-		// A structured result envelope (`{ content: [...] }`) whose blocks carry no
-		// plain text has nothing readable to surface, and its data already rides the
-		// ACP frame as `rawOutput`. Serializing the whole envelope to JSON would just
-		// render a raw blob as the tool row (e.g. wait progress, issue #9511), so
-		// stop here instead of falling through to the JSON fallback.
+		// Without additional readable text, keep the envelope in rawOutput only
+		// instead of displaying a JSON blob (e.g. wait progress, issue #9511).
 		return undefined;
 	}
 	if (extractDetailsImages(value)) {
