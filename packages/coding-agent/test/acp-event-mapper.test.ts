@@ -486,8 +486,25 @@ describe("ACP event mapper", () => {
 		for (const item of excludes) expect(update.content).not.toContainEqual(item);
 	});
 
-	it("renders plain string output exactly", () => {
-		expect(one(end("bash", "hello from stdout")).content).toEqual([text("hello from stdout")]);
+	it.each([
+		["plain output", "hello from stdout", [text("hello from stdout")]],
+		[
+			"structured output with a trailing newline",
+			{ content: [{ type: "text", text: "branch-name\n" }] },
+			[text("branch-name\n")],
+		],
+		[
+			"multiple structured text blocks",
+			{
+				content: [
+					{ type: "text", text: "first" },
+					{ type: "text", text: "second" },
+				],
+			},
+			[text("first"), text("second")],
+		],
+	])("renders %s exactly", (_name, result, content) => {
+		expect(one(end("bash", result)).content).toEqual(content);
 	});
 
 	it("does not serialize a wait progress envelope into content text", () => {
