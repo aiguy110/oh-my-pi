@@ -396,6 +396,21 @@ describe("ACP event mapper", () => {
 
 	it.each([
 		["plain output", "hello from stdout", [text("hello from stdout")]],
+		[
+			"structured output with a trailing newline",
+			{ content: [{ type: "text", text: "branch-name\n" }] },
+			[text("branch-name\n")],
+		],
+		[
+			"multiple structured text blocks",
+			{
+				content: [
+					{ type: "text", text: "first" },
+					{ type: "text", text: "second" },
+				],
+			},
+			[text("first"), text("second")],
+		],
 		["a direct terminalId", { terminalId: "term-1" }, [TERMINAL]],
 		["existing terminal content", { content: [TERMINAL], details: { terminalId: "term-1" } }, [TERMINAL]],
 	])("renders %s exactly", (_name, result, content) => {
