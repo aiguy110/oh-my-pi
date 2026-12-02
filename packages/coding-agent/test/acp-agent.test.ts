@@ -1840,18 +1840,90 @@ describe("ACP agent", () => {
 		);
 		expect(announcement).toBeGreaterThanOrEqual(0);
 		expect(replayedMessage).toBeGreaterThan(announcement);
+		// Scout's ref holds no session, so the client may neither prompt nor cancel it.
+		const _meta = { omp: { canPrompt: false, canCancel: false } };
 		expect(subagentUpdates().map(n => n.update)).toEqual([
-			{ sessionUpdate: "subagent_update", sessionId: childSessionId, title: "Scout" },
+			{ sessionUpdate: "subagent_update", sessionId: childSessionId, title: "Scout", _meta },
 		]);
 
 		await advanceBootstrapGuard();
 		await stateReported.promise;
 		await Promise.resolve();
 		expect(subagentUpdates().map(n => n.update)).toEqual([
-			{ sessionUpdate: "subagent_update", sessionId: childSessionId, title: "Scout" },
-			{ sessionUpdate: "subagent_update", sessionId: childSessionId, state: { state: "running" } },
+			{ sessionUpdate: "subagent_update", sessionId: childSessionId, title: "Scout", _meta },
+			{ sessionUpdate: "subagent_update", sessionId: childSessionId, state: { state: "running" }, _meta },
 		]);
 		vi.useRealTimers();
+		AgentRegistry.resetGlobalForTests();
+	});
+
+	it("drives a child session through session/prompt and session/cancel, and hands its reply to an idle root as a turn", async () => {
+		AgentRegistry.resetGlobalForTests();
+		const bus = new EventBus();
+		const harness = await createHarness({ clientCapabilities: { subagents: {} }, subagentEventBus: bus });
+		vi.useFakeTimers();
+		const { sessionId } = await harness.agent.newSession({ cwd: harness.cwdA, mcpServers: [] });
+		await advanceBootstrapGuard();
+		vi.useRealTimers();
+		const root = harness.findSession(sessionId)!;
+		const childSessionId = `${sessionId}/Scout`;
+		const prompted = Promise.withResolvers<string>();
+		const childAborts: unknown[] = [];
+		const child = {
+			isStreaming: true,
+			sessionManager: { getCwd: () => harness.cwdA },
+			prompt: async (text: string) => {
+				prompted.resolve(text);
+				return true;
+			},
+			abort: async (options: unknown) => {
+				childAborts.push(options);
+			},
+		};
+		AgentRegistry.global().register({
+			id: "Scout",
+			displayName: "Scout",
+			kind: "sub",
+			parentId: MAIN_AGENT_ID,
+			session: child as unknown as AgentSession,
+		});
+		const frame = (status: "started" | "completed") => ({
+			id: "Scout",
+			agent: "task",
+			agentSource: "bundled",
+			status,
+			index: 0,
+		});
+		bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, frame("started"));
+
+		const childResponse = harness.agent.prompt({
+			sessionId: childSessionId,
+			prompt: [{ type: "text", text: "Where is the flake?" }],
+		});
+		expect(await prompted.promise).toBe("Where is the flake?");
+		await harness.agent.cancel({ sessionId: childSessionId });
+		expect(childAborts).toEqual([{ reason: USER_INTERRUPT_LABEL }]);
+		const reply = makeAssistantMessage("In net/retry.ts.");
+		bus.emit(TASK_SUBAGENT_EVENT_CHANNEL, { id: "Scout", event: { type: "agent_end", messages: [reply] } });
+		bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, frame("completed"));
+		expect(await childResponse).toEqual({ stopReason: "end_turn" });
+		// The root never ran a turn or saw the cancel.
+		expect(root.promptCalls).toEqual([]);
+		expect(root.customMessages).toEqual([]);
+
+		child.isStreaming = false;
+		const handOff = await harness.agent.extMethod("_omp/subagent/send_to_parent", { sessionId: childSessionId });
+		expect(handOff).toEqual({ delivery: "turn", stopReason: "end_turn" });
+		expect(root.customMessages).toEqual([
+			expect.objectContaining({
+				customType: "irc:incoming",
+				details: expect.objectContaining({ from: "Scout", message: "In net/retry.ts." }),
+			}),
+		]);
+		// The answer streams on the root session like any prompt turn.
+		expect(harness.updates.filter(n => n.sessionId === sessionId).map(n => n.update)).toContainEqual(
+			expect.objectContaining({ sessionUpdate: "agent_message_chunk" }),
+		);
 		AgentRegistry.resetGlobalForTests();
 	});
 

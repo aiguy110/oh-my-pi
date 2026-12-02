@@ -381,6 +381,7 @@ import type {
 	SessionOAuthAccountList,
 	SessionStats,
 	SteerOptions,
+	TurnObservationContext,
 	UsageFallbackConfirmer,
 } from "./agent-session-types";
 import { SHUTDOWN_CONSOLIDATE_BUDGET_MS } from "./agent-session-types";
@@ -1391,7 +1392,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	readonly #irc: IrcBridge;
 	#ircWakeTurnObserver:
-		| ((records: AgentMessage[]) => ((error?: unknown) => void | Promise<void>) | undefined)
+		| ((
+				records: AgentMessage[],
+				context?: TurnObservationContext,
+		  ) => ((error?: unknown) => void | Promise<void>) | undefined)
 		| undefined;
 	/** Active {@link holdIrcWakes} holds. */
 	#ircWakeHolds = 0;
@@ -2280,7 +2284,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * observation whose turn is still running means the caller is about to lose the
 	 * prompt race (AgentBusyError), so nothing is started.
 	 */
-	#startTurnObservation(records: AgentMessage[]): TurnObservation | undefined {
+	#startTurnObservation(records: AgentMessage[], context?: TurnObservationContext): TurnObservation | undefined {
 		const open = this.#openTurnObservation;
 		if (open) {
 			if (!open.turnEnded) return undefined;
@@ -2288,7 +2292,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 		let finish: TurnObservation["finish"] | undefined;
 		try {
-			finish = this.#ircWakeTurnObserver?.(records);
+			finish = this.#ircWakeTurnObserver?.(records, context);
 		} catch (error) {
 			logger.warn("Turn observer failed to start", { error: String(error) });
 		}
@@ -10196,7 +10200,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// turn owns the worker's yield contract.
 		const observation =
 			(options?.userInitiated === true || promptAttribution === "user") && this.#workPoolYieldItems.length === 0
-				? this.#startTurnObservation([message])
+				? this.#startTurnObservation([message], { deliverResultToParent: options?.deliverResultToParent })
 				: undefined;
 		let turnError: unknown;
 		let dispatched = false;
@@ -15216,7 +15220,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * have no executor caller: IRC wakes, focused prompts and bare continuations.
 	 */
 	setIrcWakeTurnObserver(
-		observer: ((records: AgentMessage[]) => ((error?: unknown) => void | Promise<void>) | undefined) | undefined,
+		observer:
+			| ((
+					records: AgentMessage[],
+					context?: TurnObservationContext,
+			  ) => ((error?: unknown) => void | Promise<void>) | undefined)
+			| undefined,
 	): void {
 		this.#ircWakeTurnObserver = observer;
 	}

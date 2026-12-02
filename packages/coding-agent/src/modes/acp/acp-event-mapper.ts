@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { INTENT_FIELD, toolIntentLabel } from "@oh-my-pi/pi-wire";
 import type {
+	PromptResponse,
 	SessionNotification,
 	SessionUpdate,
 	ToolCall,
@@ -1239,6 +1240,26 @@ export function extractAssistantMessageText(value: unknown): string {
 		.map(block => extractStructuredText(block))
 		.filter((chunk): chunk is string => typeof chunk === "string" && chunk.length > 0)
 		.join("\n");
+}
+
+/**
+ * ACP stop reason of a turn that ended on `lastAssistant`: an abort is
+ * `cancelled`, a length stop `max_tokens`, a content-filter or refusal error
+ * `refusal`; any other error already streamed its text, so it ends the turn.
+ */
+export function acpStopReasonForAssistant(
+	lastAssistant: { stopReason?: string; errorMessage?: string } | undefined,
+): PromptResponse["stopReason"] {
+	switch (lastAssistant?.stopReason) {
+		case "aborted":
+			return "cancelled";
+		case "length":
+			return "max_tokens";
+		case "error":
+			return /content[_ ]?filter|refus(al|ed)/i.test(lastAssistant?.errorMessage ?? "") ? "refusal" : "end_turn";
+		default:
+			return "end_turn";
+	}
 }
 
 function extractStructuredText(value: unknown): string | undefined {
