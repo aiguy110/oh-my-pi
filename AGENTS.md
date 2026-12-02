@@ -369,3 +369,9 @@ Location: `packages/*/CHANGELOG.md` (per package).
 2. Run `bun run release`.
 
 The script handles version bump, CHANGELOG finalization, commit, tag, publish, and adding new `[Unreleased]` sections.
+
+## Tandem fork
+
+This checkout is Tandem's fork (`tandem` on https://github.com/aiguy110/oh-my-pi); `FORK.md` describes it. `origin/tandem` is force-pushed on every upstream release, so a local `tandem` branch goes stale. Before starting work, run `git fetch origin` and check `git merge-base --is-ancestor origin/tandem HEAD`; if it fails, your base is stale: rebase onto `origin/tandem` and bring the local `tandem` branch up to date as described in `FORK.md` § Local checkouts.
+
+NEVER edit `packages/*/CHANGELOG.md` in this fork; this overrides the [Changelog](#changelog) rules above. Describe each fork change in `FORK.md` § Carried changes instead. Upstream archives old releases out of its changelogs, and a rebase keeps the archived text as a fork change, so `scripts/tandem-rebase.ts` stops when a changelog differs from the upstream tag. A change you propose upstream gets its changelog entry on the upstream PR branch only.
