@@ -1,18 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { mapAgentSessionEventToAcpSessionUpdates } from "@oh-my-pi/pi-coding-agent/modes/acp/acp-event-mapper";
-import { AcpSubagentStreams } from "@oh-my-pi/pi-coding-agent/modes/acp/acp-subagents";
+import {
+	ACP_SUBAGENT_USER_TURN_MESSAGE_TYPE,
+	AcpSubagentStreams,
+} from "@oh-my-pi/pi-coding-agent/modes/acp/acp-subagents";
+import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSession, AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import type { AgentSession, AgentSessionEvent, PromptOptions } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
 import {
 	type SubagentLifecyclePayload,
 	TASK_SUBAGENT_EVENT_CHANNEL,
 	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
 } from "@oh-my-pi/pi-coding-agent/task/types";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { type AgentSideConnection, type SessionNotification, zSessionNotification } from "@oh-my-pi/pi-utils/acp";
+import {
+	type AgentSideConnection,
+	RequestError,
+	type SessionNotification,
+	zSessionNotification,
+} from "@oh-my-pi/pi-utils/acp";
 
 const ROOT_SESSION_ID = "root-session";
 const ROOT_AGENT_ID = `acp:${ROOT_SESSION_ID}`;
+/** `_meta` of a child whose registry ref holds no session it could be driven through. */
+const UNREACHABLE = { omp: { canPrompt: false, canCancel: false } };
 
 function lifecycle(id: string, status: SubagentLifecyclePayload["status"]): SubagentLifecyclePayload {
 	return { id, agent: "task", agentSource: "bundled", status, index: 0 };
@@ -102,6 +116,7 @@ describe("AcpSubagentStreams", () => {
 			sessionId: childSessionId,
 			title: "Scout",
 			state: { state: "running" },
+			_meta: UNREACHABLE,
 		});
 		expect(sent[1]!.update).toMatchObject({
 			senderSessionId: ROOT_SESSION_ID,
@@ -134,6 +149,7 @@ describe("AcpSubagentStreams", () => {
 					sessionUpdate: "subagent_update",
 					sessionId: helperSessionId,
 					state: { state: "idle", stopReason: "cancelled" },
+					_meta: UNREACHABLE,
 				},
 			],
 		]);
@@ -193,15 +209,30 @@ describe("AcpSubagentStreams", () => {
 		const leadSessionId = `${ROOT_SESSION_ID}/Lead`;
 		const helperSessionId = `${ROOT_SESSION_ID}/Helper`;
 		expect((await delivered(4)).map(n => [n.sessionId, n.update])).toEqual([
-			[ROOT_SESSION_ID, { sessionUpdate: "subagent_update", sessionId: leadSessionId, title: "Lead" }],
-			[leadSessionId, { sessionUpdate: "subagent_update", sessionId: helperSessionId, title: "Helper" }],
-			[ROOT_SESSION_ID, { sessionUpdate: "subagent_update", sessionId: leadSessionId, state: { state: "running" } }],
+			[
+				ROOT_SESSION_ID,
+				{ sessionUpdate: "subagent_update", sessionId: leadSessionId, title: "Lead", _meta: UNREACHABLE },
+			],
+			[
+				leadSessionId,
+				{ sessionUpdate: "subagent_update", sessionId: helperSessionId, title: "Helper", _meta: UNREACHABLE },
+			],
+			[
+				ROOT_SESSION_ID,
+				{
+					sessionUpdate: "subagent_update",
+					sessionId: leadSessionId,
+					state: { state: "running" },
+					_meta: UNREACHABLE,
+				},
+			],
 			[
 				leadSessionId,
 				{
 					sessionUpdate: "subagent_update",
 					sessionId: helperSessionId,
 					state: { state: "idle", stopReason: "end_turn" },
+					_meta: UNREACHABLE,
 				},
 			],
 		]);
@@ -548,5 +579,222 @@ describe("ACP session messages for agent IRC traffic", () => {
 			sessionMessages,
 		});
 		expect(lookalike.map(n => n.update.sessionUpdate)).toEqual(["tool_call_update"]);
+	});
+});
+
+describe("ACP prompts, cancels and parent hand-offs for subagent sessions", () => {
+	const childSessionId = `${ROOT_SESSION_ID}/Scout`;
+	let bus: EventBus;
+	let sent: SessionNotification[];
+	let notes: Array<{ message: { customType: string; content: string; display: boolean }; options: unknown }>;
+	let rootAborts: number;
+	let streams: AcpSubagentStreams;
+
+	interface FakeChild {
+		session: AgentSessionHandle;
+		prompts: Array<{ text: string; options: PromptOptions | undefined }>;
+		aborts: unknown[];
+		streaming: boolean;
+		/** Resolves when the first prompt reaches the child's session. */
+		prompted: PromiseWithResolvers<void>;
+		/** What the child's session does with a prompt before `prompt()` returns. */
+		onPrompt: () => void;
+	}
+
+	function fakeChild(status: "running" | "idle"): FakeChild {
+		const child: FakeChild = {
+			prompts: [],
+			aborts: [],
+			streaming: status === "running",
+			prompted: Promise.withResolvers(),
+			onPrompt: () => {},
+			session: undefined as unknown as AgentSessionHandle,
+		};
+		child.session = {
+			get isStreaming() {
+				return child.streaming;
+			},
+			sessionManager: { getCwd: () => "/work" },
+			prompt: async (text: string, options?: PromptOptions) => {
+				child.prompts.push({ text, options });
+				child.prompted.resolve();
+				child.onPrompt();
+				return true;
+			},
+			abort: async (options: unknown) => {
+				child.aborts.push(options);
+			},
+		} as unknown as AgentSessionHandle;
+		AgentRegistry.global().register({
+			id: "Scout",
+			displayName: "Scout",
+			kind: "sub",
+			parentId: ROOT_AGENT_ID,
+			session: child.session,
+			status,
+		});
+		bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle("Scout", "started"));
+		if (status === "idle") bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle("Scout", "completed"));
+		return child;
+	}
+
+	/** One finished turn of the child, as its run monitor forwards it. */
+	function emitTurn(reply: string): void {
+		const message = { role: "assistant", content: [{ type: "text", text: reply }], stopReason: "stop", timestamp: 7 };
+		for (const event of [
+			{ type: "agent_start" },
+			{ type: "message_start", message },
+			{ type: "message_end", message },
+			{ type: "agent_end", messages: [message] },
+		]) {
+			bus.emit(TASK_SUBAGENT_EVENT_CHANNEL, { id: "Scout", event: event as AgentSessionEvent });
+		}
+	}
+
+	const subagentUpdates = () => sent.flatMap(n => (n.update.sessionUpdate === "subagent_update" ? [n.update] : []));
+
+	beforeEach(() => {
+		AgentRegistry.resetGlobalForTests();
+		AgentLifecycleManager.resetGlobalForTests();
+		bus = new EventBus();
+		sent = [];
+		notes = [];
+		rootAborts = 0;
+		const connection = {
+			sessionUpdate: async (notification: SessionNotification) => {
+				expect(zSessionNotification.safeParse(notification).success).toBe(true);
+				sent.push(notification);
+			},
+		} as unknown as AgentSideConnection;
+		const session = {
+			sessionId: ROOT_SESSION_ID,
+			getAgentId: () => ROOT_AGENT_ID,
+			sessionManager: { getCwd: () => "/work" },
+			sendCustomMessage: async (message: (typeof notes)[number]["message"], options: unknown) => {
+				notes.push({ message, options });
+				return false;
+			},
+			abort: async () => {
+				rootAborts++;
+			},
+		} as unknown as AgentSession;
+		streams = new AcpSubagentStreams(connection, session, bus);
+		streams.start();
+	});
+
+	afterEach(() => {
+		streams.dispose();
+		AgentLifecycleManager.resetGlobalForTests();
+		AgentRegistry.resetGlobalForTests();
+	});
+
+	it("runs a prompt to an idle child as a quiet turn of its own and notes the exchange on the parent", async () => {
+		const child = fakeChild("idle");
+		// The child's wake monitor brackets the user's turn with lifecycle frames.
+		child.onPrompt = () => {
+			bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle("Scout", "started"));
+			emitTurn("Three flaky tests, all in net/");
+		};
+		let settled = false;
+		const response = streams.prompt(childSessionId, "Which tests are flaky?", []).finally(() => {
+			settled = true;
+		});
+		await child.prompted.promise;
+		// Let every continuation the prompt's return can run settle before asserting it still waits.
+		await setImmediate();
+		expect(settled).toBe(false);
+		bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle("Scout", "completed"));
+
+		expect(await response).toEqual({ stopReason: "end_turn" });
+		expect(child.prompts).toEqual([
+			{ text: "Which tests are flaky?", options: { streamingBehavior: "steer", deliverResultToParent: false } },
+		]);
+		// running → idle again on the parent, while the child stays promptable.
+		expect(subagentUpdates().slice(-2)).toEqual([
+			expect.objectContaining({ state: { state: "running" }, _meta: { omp: { canPrompt: true, canCancel: true } } }),
+			expect.objectContaining({
+				state: { state: "idle", stopReason: "end_turn" },
+				_meta: { omp: { canPrompt: true, canCancel: false } },
+			}),
+		]);
+		expect(notes).toHaveLength(1);
+		expect(notes[0]!.options).toEqual({ deliverAs: "nextTurn" });
+		expect(notes[0]!.message).toMatchObject({ customType: ACP_SUBAGENT_USER_TURN_MESSAGE_TYPE, display: false });
+		expect(notes[0]!.message.content).toContain("Which tests are flaky?");
+		expect(notes[0]!.message.content).toContain("Three flaky tests, all in net/");
+	});
+
+	it("steers a running child within its current run and answers once that run ends", async () => {
+		const child = fakeChild("running");
+		let settled = false;
+		const response = streams.prompt(childSessionId, "Also check Windows.", []).finally(() => {
+			settled = true;
+		});
+		await child.prompted.promise;
+		await setImmediate();
+		expect(settled).toBe(false);
+		emitTurn("Windows is fine too.");
+		bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle("Scout", "completed"));
+
+		expect(await response).toEqual({ stopReason: "end_turn" });
+		expect(child.prompts[0]!.options?.streamingBehavior).toBe("steer");
+		expect(notes[0]!.message.content).toContain("while it was working");
+		expect(notes[0]!.message.content).toContain("Windows is fine too.");
+	});
+
+	it("cancels only the child's current run and leaves the child promptable", async () => {
+		const child = fakeChild("running");
+		const response = streams.prompt(childSessionId, "Stop after this file.", []);
+		await child.prompted.promise;
+
+		await streams.cancel(childSessionId);
+		expect(child.aborts).toEqual([{ reason: USER_INTERRUPT_LABEL }]);
+		expect(rootAborts).toBe(0);
+		child.streaming = false;
+		bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle("Scout", "aborted"));
+		expect(await response).toEqual({ stopReason: "cancelled" });
+		expect(subagentUpdates().at(-1)).toMatchObject({
+			state: { state: "idle", stopReason: "cancelled" },
+			_meta: { omp: { canPrompt: true, canCancel: false } },
+		});
+
+		child.onPrompt = () => {
+			bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle("Scout", "started"));
+			emitTurn("Resumed.");
+			bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle("Scout", "completed"));
+		};
+		expect(await streams.prompt(childSessionId, "Go on.", [])).toEqual({ stopReason: "end_turn" });
+	});
+
+	it("refuses a prompt with a clean error once the child is gone, after advertising it", async () => {
+		fakeChild("idle");
+		AgentRegistry.global().unregister("Scout");
+		expect(subagentUpdates().at(-1)).toEqual({
+			sessionUpdate: "subagent_update",
+			sessionId: childSessionId,
+			_meta: UNREACHABLE,
+		});
+
+		const refused = await streams.prompt(childSessionId, "Anything else?", []).catch((error: unknown) => error);
+		expect(refused).toBeInstanceOf(RequestError);
+		expect(refused).toMatchObject({
+			code: -32600,
+			data: { sessionId: childSessionId, reason: "subagent_unavailable" },
+		});
+		expect(notes).toEqual([]);
+	});
+
+	it("hands the parent the child's latest reply, the client's text, or nothing to send", async () => {
+		fakeChild("running");
+		expect(() => streams.parentMessage(childSessionId, undefined)).toThrow(RequestError);
+		emitTurn("Root cause: a stale lock.");
+		expect(streams.parentMessage(childSessionId, undefined)).toEqual({
+			from: "Scout",
+			to: ROOT_AGENT_ID,
+			toRoot: true,
+			body: "Root cause: a stale lock.",
+		});
+		expect(streams.parentMessage(childSessionId, "Ship the fix.")?.body).toBe("Ship the fix.");
+		expect(streams.parentMessage(`${ROOT_SESSION_ID}/Nobody`, undefined)).toBeUndefined();
 	});
 });

@@ -4,7 +4,16 @@ import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { stripRawHttpRequestDiagnostics } from "@oh-my-pi/pi-ai/utils/http-inspector";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
-import { getAgentDir, getBlobsDir, isEnoent, logger, type postmortem, prompt, VERSION } from "@oh-my-pi/pi-utils";
+import {
+	getAgentDir,
+	getBlobsDir,
+	isEnoent,
+	logger,
+	type postmortem,
+	prompt,
+	Snowflake,
+	VERSION,
+} from "@oh-my-pi/pi-utils";
 import {
 	type Agent,
 	type AgentSideConnection,
@@ -64,7 +73,9 @@ import { getSessionSlashCommands } from "../../extensibility/extensions/get-comm
 import { parseSkillInvocation } from "../../extensibility/skills";
 import { PYTHON_KERNEL_CANCEL_BUDGET_MS } from "../../eval/py/kernel";
 import { loadAllMCPConfigs } from "../../mcp/config";
+import { IrcBus } from "../../irc/bus";
 import { MCPManager } from "../../mcp/manager";
+import ircIncomingTemplate from "../../prompts/system/irc-incoming.md" with { type: "text" };
 import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
 import type { MCPServerConfig } from "../../mcp/types";
 import { loadAllExtensions } from "../../modes/components/extensions/state-manager";
@@ -77,6 +88,7 @@ import { type AgentSession, type AgentSessionEvent, cutsTurnOff } from "../../se
 import { INTERRUPTED_TURN_ERROR } from "../../session/exit-diagnostics";
 import { computeSessionContextBreakdownWithSavings } from "../../session/context-usage-runtime";
 import { requestUsageReports } from "../../slash-commands/helpers/usage-report";
+import { escapeHarnessTags } from "../../session/harness-tags";
 import { BlobStore, resolveImageDataSync } from "../../session/blob-store";
 import { isSilentAbort, USER_INTERRUPT_LABEL } from "../../session/messages";
 import { createSkillPromptMessage } from "../skill-command";
@@ -127,7 +139,7 @@ import {
 	normalizeReplayToolArguments,
 	prepareLiveAssistantMessage,
 } from "./acp-event-mapper";
-import { AcpSubagentStreams } from "./acp-subagents";
+import { type AcpSubagentParentMessage, AcpSubagentStreams } from "./acp-subagents";
 import { ACP_TERMINAL_AUTH_FLAG } from "./terminal-auth";
 import { cfgDisabledExtensions, cfgExtensions } from "../../extensibility/settings";
 import {
@@ -172,6 +184,16 @@ const SPEECH_MODELS_LIST_METHOD = "speech.models.list";
  * itself and keeps owning the turn.
  */
 const SESSION_STEERING_METHOD = "_session/steering";
+/**
+ * `_omp/subagent/send_to_parent` — hand a subagent's latest reply (or the
+ * client's `text`) to its parent agent as an IRC message from the subagent,
+ * and wake the parent. Params `{ sessionId: <child session id>, text?: string }`;
+ * result `{ delivery: "turn", stopReason }` when an idle ACP root ran a client
+ * turn for it (the response waits for that turn, like `session/prompt`), else
+ * `{ delivery: "injected" | "woken" | "revived" }` from the IRC bus. Advertised
+ * as `_meta.omp.subagentSendToParent` in the `initialize` response.
+ */
+const SUBAGENT_SEND_TO_PARENT_METHOD = "_omp/subagent/send_to_parent";
 /**
  * Delay between `session/new` (or `session/load` / `session/resume` /
  * `unstable_session/fork`) returning and the agent firing the first
@@ -1146,6 +1168,7 @@ export class AcpAgent implements Agent {
 			// agent-shell gate `_session/steering` on it.
 			_meta: {
 				steering: { supported: true },
+				...(params.clientCapabilities?.subagents != null ? { omp: { subagentSendToParent: true } } : {}),
 			},
 		};
 	}
@@ -1302,6 +1325,12 @@ export class AcpAgent implements Agent {
 	}
 
 	async prompt(params: PromptRequest): Promise<PromptResponse> {
+		const child = this.#findSubagentSession(params.sessionId);
+		if (child) {
+			this.#throwIfRecordClosed(child.record);
+			const converted = this.#convertPromptBlocks(params.prompt);
+			return await child.subagents.prompt(params.sessionId, converted.text, converted.images);
+		}
 		const record = this.#getSessionRecord(params.sessionId);
 		this.#activateLifetimeUpdates(record);
 		const activeTurn = record.promptTurn;
@@ -1332,6 +1361,18 @@ export class AcpAgent implements Agent {
 				await this.#closeManagedSession(params.sessionId, record);
 			});
 		}
+		return await this.#runClientTurn(record, async () => {
+			const converted = this.#convertPromptBlocks(params.prompt);
+			await this.#runPromptOrCommand(record, converted.text, converted.images);
+		});
+	}
+
+	/**
+	 * Run one client-owned turn on `record`: queued behind earlier client turns,
+	 * started by `dispatch`, streamed to the client, and settled with its stop
+	 * reason. `session/prompt` and `_omp/subagent/send_to_parent` share it.
+	 */
+	async #runClientTurn(record: ManagedSessionRecord, dispatch: () => Promise<void>): Promise<PromptResponse> {
 		// A cancel that lands between this prompt's wire acceptance and its
 		// turn slot creation must still stop it (the client believes it stopped
 		// the session). The carrier is marked by cancel() and consumed below.
@@ -1352,7 +1393,6 @@ export class AcpAgent implements Agent {
 				if (record.planModelSync) await record.planModelSync;
 				this.#throwIfRecordClosed(record);
 
-				const converted = this.#convertPromptBlocks(params.prompt);
 				const pendingPrompt = Promise.withResolvers<PromptResponse>();
 				record.promptTurn = {
 					abortController: new AbortController(),
@@ -1397,7 +1437,7 @@ export class AcpAgent implements Agent {
 				// flight on the session still lands on AgentSession's busy guard. Type that
 				// failure for the wire instead of letting transport.ts wrap it as a generic
 				// -32603 internal error.
-				this.#runPromptOrCommand(record, converted.text, converted.images).catch((error: unknown) => {
+				dispatch().catch((error: unknown) => {
 					this.#finishPrompt(
 						record,
 						undefined,
@@ -1634,6 +1674,12 @@ export class AcpAgent implements Agent {
 	}
 
 	async cancel(params: { sessionId: string }): Promise<void> {
+		// A child session's stop aborts only that subagent's run; its parent keeps going.
+		const child = this.#findSubagentSession(params.sessionId);
+		if (child) {
+			await child.subagents.cancel(params.sessionId);
+			return;
+		}
 		const record = this.#getSessionRecord(params.sessionId);
 		// Stop means stop everything accepted on this session: prompts still
 		// inside the dispatch window or queued behind the running turn must not
@@ -1842,6 +1888,8 @@ export class AcpAgent implements Agent {
 			}
 			case SESSION_STEERING_METHOD:
 				return await this.#handleSessionSteering(params);
+			case SUBAGENT_SEND_TO_PARENT_METHOD:
+				return await this.#sendSubagentToParent(params);
 			default:
 				throw new Error(`Unknown ACP ext method: ${method}`);
 		}
@@ -1921,6 +1969,73 @@ export class AcpAgent implements Agent {
 			};
 		}
 		return { outcome: "injected", queue };
+	}
+
+	/** `_omp/subagent/send_to_parent`; see {@link SUBAGENT_SEND_TO_PARENT_METHOD}. */
+	async #sendSubagentToParent(params: { [key: string]: unknown }): Promise<{ [key: string]: unknown }> {
+		const invalid = (message: string, sessionId?: string): RequestError =>
+			RequestError.invalidParams(
+				{ method: SUBAGENT_SEND_TO_PARENT_METHOD, ...(sessionId ? { sessionId } : {}) },
+				message,
+			);
+		if (typeof params !== "object" || params === null) throw invalid("params must be an object");
+		const { sessionId, text } = params;
+		if (typeof sessionId !== "string" || sessionId.length === 0) throw invalid("sessionId required");
+		if (text !== undefined && typeof text !== "string") throw invalid("text must be a string", sessionId);
+		const child = this.#findSubagentSession(sessionId);
+		const message = child?.subagents.parentMessage(sessionId, text);
+		if (!child || !message) throw invalid(`unknown subagent session: ${sessionId}`, sessionId);
+		const { record } = child;
+		this.#throwIfRecordClosed(record);
+		if (message.toRoot && !isPromptTurnInFlight(record.promptTurn) && !record.session.isStreaming) {
+			// An idle ACP root takes no autonomous turn the client could follow, so the
+			// subagent's message opens a client turn instead, streamed like a prompt's.
+			this.#activateLifetimeUpdates(record);
+			const { stopReason } = await this.#runClientTurn(record, () =>
+				this.#promptWithSubagentMessage(record, message),
+			);
+			return { delivery: "turn", stopReason };
+		}
+		// A busy root reads it at its next step boundary; a subagent parent is woken
+		// (revived when parked) and its turn streams under its own child session.
+		const receipt = await IrcBus.global().send({ from: message.from, to: message.to, body: message.body });
+		if (receipt.outcome === "failed") {
+			throw RequestError.internalError(
+				{ method: SUBAGENT_SEND_TO_PARENT_METHOD, sessionId },
+				receipt.error ?? `could not reach ${message.to}`,
+			);
+		}
+		return { delivery: receipt.outcome };
+	}
+
+	/**
+	 * Start the root's client turn with a subagent's message, recorded exactly as
+	 * an incoming IRC message from it (so the client sees a `session_message`
+	 * from the child session) but attributed to the user who forwarded it.
+	 */
+	async #promptWithSubagentMessage(record: ManagedSessionRecord, message: AcpSubagentParentMessage): Promise<void> {
+		const claimed = await record.session.promptCustomMessage(
+			{
+				customType: "irc:incoming",
+				content: prompt.render(ircIncomingTemplate, {
+					from: message.from,
+					message: escapeHarnessTags(message.body),
+					replyTo: "",
+					progress: false,
+					interrupting: false,
+					relayOnStop: false,
+				}),
+				display: true,
+				details: { id: Snowflake.next(), from: message.from, message: message.body },
+				attribution: "user",
+			},
+			{ streamingBehavior: "steer" },
+		);
+		// Dropped before reaching the agent: no `agent_end` will settle the turn.
+		if (!claimed) {
+			await this.#waitForPromptEventHandlers(record);
+			this.#finishPrompt(record, { stopReason: "end_turn" });
+		}
 	}
 
 	async extNotification(_method: string, _params: { [key: string]: unknown }): Promise<void> {}
@@ -2263,6 +2378,17 @@ export class AcpAgent implements Agent {
 			throw RequestError.resourceNotFound(sessionId);
 		}
 		return record;
+	}
+
+	/** The root session exposing `sessionId` as one of its subagent child sessions. */
+	#findSubagentSession(
+		sessionId: string,
+	): { record: ManagedSessionRecord; subagents: AcpSubagentStreams } | undefined {
+		if (this.#sessions.has(sessionId)) return undefined;
+		for (const record of this.#sessions.values()) {
+			if (record.subagents?.hasChild(sessionId)) return { record, subagents: record.subagents };
+		}
+		return undefined;
 	}
 
 	#assertMatchingCwd(session: AgentSession, cwd: string): void {

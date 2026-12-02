@@ -1,10 +1,20 @@
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { getBlobsDir, logger } from "@oh-my-pi/pi-utils";
-import type { AgentSideConnection, SessionNotification, SubagentWorkState } from "@oh-my-pi/pi-utils/acp";
-import { AgentRegistry } from "../../registry/agent-registry";
-import type { AgentSession, AgentSessionEvent } from "../../session/agent-session";
+import type { AssistantMessage, ImageContent } from "@oh-my-pi/pi-ai";
+import { getBlobsDir, logger, prompt, truncate } from "@oh-my-pi/pi-utils";
+import {
+	type AgentSideConnection,
+	type PromptResponse,
+	RequestError,
+	type SessionNotification,
+	type SubagentWorkState,
+} from "@oh-my-pi/pi-utils/acp";
+import userTurnNoteTemplate from "../../prompts/system/acp-subagent-user-turn.md" with { type: "text" };
+import { AgentLifecycleManager } from "../../registry/agent-lifecycle";
+import { type AgentRef, AgentRegistry, isResumable, type RegistryEvent } from "../../registry/agent-registry";
+import { AgentSession, type AgentSessionEvent } from "../../session/agent-session";
+import type { AgentSessionHandle } from "../../session/agent-session-handle";
 import { BlobStore, resolveImageDataSync } from "../../session/blob-store";
-import { isSilentAbort } from "../../session/messages";
+import { escapeHarnessTags } from "../../session/harness-tags";
+import { isSilentAbort, USER_INTERRUPT_LABEL } from "../../session/messages";
 import {
 	type SubagentEventPayload,
 	type SubagentLifecyclePayload,
@@ -14,6 +24,7 @@ import {
 import type { EventBus } from "../../utils/event-bus";
 import {
 	type AcpLiveMessageState,
+	acpStopReasonForAssistant,
 	clearLiveAssistantMessageAfterEvent,
 	extractAssistantMessageText,
 	getLiveMessageId,
@@ -23,7 +34,64 @@ import {
 	prepareLiveAssistantMessage,
 } from "./acp-event-mapper";
 
+/**
+ * omp extension carried on every `subagent_update` as `_meta.omp`: what the
+ * client may do with the child session right now. `canPrompt`: `session/prompt`
+ * with the child id is accepted (a running child is steered, an idle one
+ * revived for a new turn). `canCancel`: `session/cancel` with the child id
+ * stops its current run. Re-sent whenever either flag changes.
+ */
+export interface AcpSubagentCapabilities {
+	canPrompt: boolean;
+	canCancel: boolean;
+}
+
+/** What `_omp/subagent/send_to_parent` hands to the parent agent, from the child agent. */
+export interface AcpSubagentParentMessage {
+	/** omp agent id of the child (the sender). */
+	from: string;
+	/** omp agent id of the child's immediate parent (the recipient). */
+	to: string;
+	/** Whether the parent is this ACP root session rather than another subagent. */
+	toRoot: boolean;
+	body: string;
+}
+
+/** `customType` of the parent note a user-prompted child turn leaves (see {@link AcpSubagentStreams.prompt}). */
+export const ACP_SUBAGENT_USER_TURN_MESSAGE_TYPE = "acp-subagent-user-turn";
+
+const NOTE_REQUEST_MAX_CHARS = 500;
+const NOTE_REPLY_MAX_CHARS = 2000;
+
+/** Waits for a child's next idle report after it was seen running. */
+interface IdleWaiter {
+	/** Set once the child was running after the waiter was registered (or when it already was). */
+	sawRunning: boolean;
+	resolve(state: SubagentWorkState): void;
+	reject(error: Error): void;
+}
+
+/** A client prompt for a child still reviving it; a cancel marks it so it never starts. */
+interface PendingChildPrompt {
+	cancelled: boolean;
+}
+
+/** What the child's last finished turn ended on, read from its `agent_end`. */
+interface ChildTurnEnd {
+	/** Final assistant text, `""` when the turn ended without one. */
+	reply: string;
+	stopReason: PromptResponse["stopReason"];
+	/** Whether the turn ended with an accepted `yield`, whose result lives at `agent://<id>`. */
+	yielded: boolean;
+}
+
 interface ChildStream extends AcpLiveMessageState {
+	/** omp agent id (registry id) of the child. */
+	agentId: string;
+	/** omp agent id of the immediate parent. */
+	parentAgentId: string;
+	/** Transcript the child's frames named; tells this child's registry ref from a same-id agent of another session. */
+	sessionFile: string | undefined;
 	/** ACP session id the child's own traffic is addressed to. */
 	sessionId: string;
 	/** ACP session id of the immediate parent, which carries this child's `subagent_update`s. */
@@ -54,6 +122,17 @@ interface ChildStream extends AcpLiveMessageState {
 	settledMessageTimestamps: Set<number>;
 	/** The child session's own cwd (its worktree for isolated runs), read from its registry ref. */
 	cwd: string | undefined;
+	/** Capabilities last advertised in `_meta.omp`. */
+	capabilities: AcpSubagentCapabilities;
+	/** Client prompts waiting for this child's current turn to end. */
+	idleWaiters: Set<IdleWaiter>;
+	/** Client prompts still reviving this child. */
+	pendingPrompts: Set<PendingChildPrompt>;
+	/** Whether the current turn called `yield` successfully. */
+	turnYielded: boolean;
+	/** Turns ended so far (`agent_end`s); tells a client prompt's turn from an earlier one. */
+	turnEnds: number;
+	lastTurn: ChildTurnEnd | undefined;
 }
 
 const IDLE_STATE_BY_LIFECYCLE: Record<Exclude<SubagentLifecyclePayload["status"], "started">, SubagentWorkState> = {
@@ -77,9 +156,11 @@ const IDLE_STATE_BY_LIFECYCLE: Record<Exclude<SubagentLifecyclePayload["status"]
  * {@link start} is called, notifications are held back: a client may drop
  * traffic for a session id it has not received yet.
  *
- * Individual cancellation is not advertised: cancelling a task job in omp
- * hard-aborts the agent, while the RFD requires a cancelled child to stay
- * available for later work.
+ * Clients may also drive a child (`session/prompt` and `session/cancel` with
+ * the child id); each `subagent_update` advertises whether that is possible
+ * right now in `_meta.omp` ({@link AcpSubagentCapabilities}). Cancelling only
+ * aborts the child's current run: a kept-alive child stays available for later
+ * work, as the RFD requires.
  */
 export class AcpSubagentStreams {
 	readonly #connection: AgentSideConnection;
@@ -108,6 +189,7 @@ export class AcpSubagentStreams {
 			subagentEventBus.on(TASK_SUBAGENT_EVENT_CHANNEL, data => {
 				this.#handleEvent(data as SubagentEventPayload);
 			}),
+			AgentRegistry.global().onChange(event => this.#handleRegistryEvent(event)),
 		];
 	}
 
@@ -116,6 +198,108 @@ export class AcpSubagentStreams {
 		// Held-back announcements have not reached the client, so direct root traffic may not name a child yet.
 		if (this.#pending && agentId !== this.#session.getAgentId()) return undefined;
 		return this.#routing.resolveAgentSessionId(agentId);
+	}
+
+	/** Whether `sessionId` names a child session exposed by this stream. */
+	hasChild(sessionId: string): boolean {
+		return this.#childBySessionId(sessionId) !== undefined;
+	}
+
+	/**
+	 * `session/prompt` for a child session. A running child takes the message
+	 * as a steer at its next step boundary (its run is never interrupted); an
+	 * idle child is revived if parked and runs a new turn on its own transcript.
+	 * Resolves once that turn (or the steered run) ends, after its idle
+	 * `subagent_update`. The turn's result is not delivered to the parent agent;
+	 * the parent instead gets a non-waking note of the exchange (see
+	 * {@link #noteParent}). Throws `-32600` with `reason: "subagent_unavailable"`
+	 * when the child can no longer take messages.
+	 */
+	async prompt(sessionId: string, text: string, images: ImageContent[]): Promise<PromptResponse> {
+		const child = this.#childBySessionId(sessionId);
+		if (!child) throw RequestError.resourceNotFound(sessionId);
+		const pending: PendingChildPrompt = { cancelled: false };
+		child.pendingPrompts.add(pending);
+		let session: AgentSessionHandle;
+		try {
+			session = await this.#reviveChild(child);
+		} finally {
+			child.pendingPrompts.delete(pending);
+		}
+		if (pending.cancelled) return { stopReason: "cancelled" };
+		// A running child takes the message within its current run; that run's end ends this prompt.
+		const steered = session.isStreaming;
+		const waiter = this.#waitForIdle(child, steered || child.state.state === "running");
+		const turnEndsBefore = child.turnEnds;
+		let invoked: boolean;
+		try {
+			invoked = await session.prompt(text, {
+				...(images.length > 0 ? { images } : {}),
+				streamingBehavior: "steer",
+				deliverResultToParent: false,
+			});
+		} catch (error) {
+			child.idleWaiters.delete(waiter.waiter);
+			throw error;
+		}
+		let cancelled = false;
+		if (waiter.waiter.sawRunning) {
+			const state = await waiter.promise;
+			cancelled = state.state === "idle" && state.stopReason === "cancelled";
+		} else {
+			// No run reported a turn: a local command, or nothing reached the agent.
+			child.idleWaiters.delete(waiter.waiter);
+			if (!invoked) return { stopReason: "end_turn" };
+		}
+		const turnEnd = child.turnEnds > turnEndsBefore ? child.lastTurn : undefined;
+		const stopReason = cancelled ? "cancelled" : (turnEnd?.stopReason ?? "end_turn");
+		await this.#noteParent(child, text, steered, stopReason, turnEnd);
+		return { stopReason };
+	}
+
+	/**
+	 * `session/cancel` for a child session: abort only the child's current run
+	 * (and any prompt still reviving it). The parent's run and the child's
+	 * registry entry are untouched, so a kept-alive child can be prompted again.
+	 */
+	async cancel(sessionId: string): Promise<void> {
+		const child = this.#childBySessionId(sessionId);
+		if (!child) throw RequestError.resourceNotFound(sessionId);
+		for (const pending of child.pendingPrompts) pending.cancelled = true;
+		const session = this.#liveRef(child)?.session;
+		if (!session || (!session.isStreaming && child.state.state !== "running")) return;
+		await session.abort({ reason: USER_INTERRUPT_LABEL });
+	}
+
+	/**
+	 * What `_omp/subagent/send_to_parent` delivers for a child: `text` when
+	 * given, else the child's latest reply (or a pointer to its yielded result).
+	 * `undefined` for an unknown child; throws `-32602` when there is nothing
+	 * to send.
+	 */
+	parentMessage(sessionId: string, text: string | undefined): AcpSubagentParentMessage | undefined {
+		const child = this.#childBySessionId(sessionId);
+		if (!child) return undefined;
+		const last = child.lastTurn;
+		const body = text?.trim()
+			? text
+			: last?.reply.trim()
+				? last.reply
+				: last?.yielded
+					? `My latest result is at agent://${child.agentId}.`
+					: undefined;
+		if (body === undefined) {
+			throw RequestError.invalidParams(
+				{ sessionId, reason: "no_result" },
+				`subagent ${child.agentId} has no reply to send yet; pass text`,
+			);
+		}
+		return {
+			from: child.agentId,
+			to: child.parentAgentId,
+			toRoot: child.parentSessionId === this.#protocolSessionId,
+			body,
+		};
 	}
 
 	/**
@@ -177,6 +361,10 @@ export class AcpSubagentStreams {
 	dispose(): void {
 		for (const unsubscribe of this.#unsubscribers) unsubscribe();
 		this.#unsubscribers.length = 0;
+		for (const child of this.#children.values()) {
+			for (const waiter of child.idleWaiters) waiter.reject(RequestError.resourceNotFound(child.sessionId));
+			child.idleWaiters.clear();
+		}
 		this.#children.clear();
 	}
 
@@ -190,6 +378,7 @@ export class AcpSubagentStreams {
 			// IRC wake turns, follow-up assignments and revivals restart work in the same child conversation.
 			if (payload.status === "started") {
 				existing.runs++;
+				if (payload.sessionFile) existing.sessionFile = payload.sessionFile;
 				// A late `message_end` from the previous run may never have arrived; a new
 				// run must not append its text to that run's message. An older run still
 				// active owns the streaming message, and the new run's `message_start` resets it.
@@ -200,6 +389,7 @@ export class AcpSubagentStreams {
 				existing.activeRuns++;
 				existing.awaitingAssignment = true;
 				existing.state = { state: "running" };
+				for (const waiter of existing.idleWaiters) waiter.sawRunning = true;
 			} else {
 				existing.activeRuns = Math.max(0, existing.activeRuns - 1);
 				// An older run ending while a newer one is active leaves the child running.
@@ -210,18 +400,21 @@ export class AcpSubagentStreams {
 				existing.state = IDLE_STATE_BY_LIFECYCLE[payload.status];
 			}
 			this.#sendUpdate(existing, { ...(description ? { description } : {}), state: existing.state });
+			if (existing.state.state === "idle") this.#settleIdleWaiters(existing);
 			return;
 		}
 		if (payload.status !== "started") return;
 		const parentAgentId = AgentRegistry.global().get(payload.id)?.parentId;
+		if (parentAgentId === undefined) return;
 		const parentSessionId =
 			parentAgentId === this.#session.getAgentId()
 				? this.#protocolSessionId
-				: parentAgentId === undefined
-					? undefined
-					: this.#children.get(parentAgentId)?.sessionId;
+				: this.#children.get(parentAgentId)?.sessionId;
 		if (parentSessionId === undefined) return;
 		const child: ChildStream = {
+			agentId: payload.id,
+			parentAgentId,
+			sessionFile: payload.sessionFile,
 			// omp agent ids are unique within one root session's tree, so prefixing the
 			// root id keeps child ids unique across the sessions sharing this connection.
 			sessionId: `${this.#protocolSessionId}/${payload.id}`,
@@ -238,6 +431,12 @@ export class AcpSubagentStreams {
 			cwd: undefined,
 			liveMessageId: undefined,
 			liveMessageProgress: undefined,
+			capabilities: { canPrompt: false, canCancel: false },
+			idleWaiters: new Set(),
+			pendingPrompts: new Set(),
+			turnYielded: false,
+			turnEnds: 0,
+			lastTurn: undefined,
 		};
 		this.#children.set(payload.id, child);
 		this.#sendUpdate(child, {
@@ -258,6 +457,11 @@ export class AcpSubagentStreams {
 	#mapChildEvent(child: ChildStream, event: AgentSessionEvent): SessionNotification[] {
 		if (event.type === "message_start" && event.message.role === "assistant") child.awaitingAssignment = false;
 		if (event.type === "message_end" && event.message.role === "user") {
+			// A turn the user opened (a client prompt to this child) has no delegated assignment.
+			if (event.message.attribution === "user") {
+				child.awaitingAssignment = false;
+				return [];
+			}
 			// A run opens with the work its parent delegated (the initial task or a
 			// workpool/vibe follow-up); later agent-attributed user messages are
 			// harness notices, and parent messages arrive as IRC traffic instead.
@@ -288,7 +492,15 @@ export class AcpSubagentStreams {
 			if (event.type === "message_end") child.settledMessageTimestamps.delete(event.message.timestamp);
 			return [];
 		}
-		if (event.type === "agent_start") child.turnErrorEmitted = false;
+		if (event.type === "agent_start") {
+			child.turnErrorEmitted = false;
+			child.turnYielded = false;
+		}
+		if (event.type === "tool_execution_end" && event.toolName === "yield" && !event.isError) child.turnYielded = true;
+		if (event.type === "agent_end") {
+			child.turnEnds++;
+			child.lastTurn = this.#turnEnd(child, event);
+		}
 		const fallback = event.type === "agent_end" ? this.#endOfTurnFallback(child, event) : [];
 		prepareLiveAssistantMessage(child, event);
 		const notifications = mapAgentSessionEventToAcpSessionUpdates(event, child.sessionId, {
@@ -355,10 +567,153 @@ export class AcpSubagentStreams {
 		}));
 	}
 
+	/** What a turn that ended on `event` leaves for a client prompt and `send_to_parent`. */
+	#turnEnd(child: ChildStream, event: Extract<AgentSessionEvent, { type: "agent_end" }>): ChildTurnEnd {
+		const lastAssistant = event.messages.findLast(
+			(message): message is AssistantMessage => message.role === "assistant",
+		);
+		return {
+			reply: lastAssistant ? extractAssistantMessageText(lastAssistant) : "",
+			stopReason: acpStopReasonForAssistant(lastAssistant),
+			yielded: child.turnYielded,
+		};
+	}
+
+	#childBySessionId(sessionId: string): ChildStream | undefined {
+		const prefix = `${this.#protocolSessionId}/`;
+		if (!sessionId.startsWith(prefix)) return undefined;
+		const child = this.#children.get(sessionId.slice(prefix.length));
+		return child?.sessionId === sessionId ? child : undefined;
+	}
+
+	/**
+	 * The child's registry ref, unless its id now names another agent: the
+	 * process-global registry keeps one ref per id, and agents of other
+	 * sessions may reuse it, so the ref must still carry the child's transcript.
+	 */
+	#liveRef(child: ChildStream): AgentRef | undefined {
+		const ref = AgentRegistry.global().get(child.agentId);
+		if (ref?.kind !== "sub") return undefined;
+		if (child.sessionFile !== undefined && ref.sessionFile !== child.sessionFile) return undefined;
+		return ref;
+	}
+
+	#capabilities(child: ChildStream): AcpSubagentCapabilities {
+		const ref = this.#liveRef(child);
+		if (!ref) return { canPrompt: false, canCancel: false };
+		return {
+			// A live session takes a steer or a new turn; a parked or killed one is revived from its transcript.
+			canPrompt: ref.session !== null || isResumable(ref),
+			canCancel: ref.session !== null && child.state.state === "running",
+		};
+	}
+
+	/** Re-advertise a child whose capabilities changed with its registry ref (attached, parked, released, …). */
+	#handleRegistryEvent(event: RegistryEvent): void {
+		const child = this.#children.get(event.ref.id);
+		if (!child) return;
+		const next = this.#capabilities(child);
+		if (next.canPrompt === child.capabilities.canPrompt && next.canCancel === child.capabilities.canCancel) return;
+		this.#sendUpdate(child, {});
+	}
+
+	/** The child's live session for a client prompt, reviving a parked or killed child from its transcript. */
+	async #reviveChild(child: ChildStream): Promise<AgentSessionHandle> {
+		const unavailable = (detail: string): RequestError =>
+			new RequestError(-32600, `Invalid request: subagent ${child.agentId} cannot take messages: ${detail}`, {
+				sessionId: child.sessionId,
+				reason: "subagent_unavailable",
+			});
+		if (!this.#liveRef(child)) throw unavailable("it was released");
+		let session: AgentSessionHandle;
+		try {
+			session = await AgentLifecycleManager.global().ensureLive(child.agentId);
+		} catch (error) {
+			throw unavailable(error instanceof Error ? error.message : String(error));
+		}
+		// The revive awaits: the child may meanwhile be released, or its id taken by another agent.
+		if (this.#liveRef(child)?.session !== session) throw unavailable("it changed while being revived");
+		return session;
+	}
+
+	/** A waiter for the child's next idle report once it runs; `running` when it already is. */
+	#waitForIdle(child: ChildStream, running: boolean): { waiter: IdleWaiter; promise: Promise<SubagentWorkState> } {
+		const { promise, resolve, reject } = Promise.withResolvers<SubagentWorkState>();
+		const waiter: IdleWaiter = { sawRunning: running, resolve, reject };
+		child.idleWaiters.add(waiter);
+		return { waiter, promise };
+	}
+
+	#settleIdleWaiters(child: ChildStream): void {
+		for (const waiter of child.idleWaiters) {
+			if (!waiter.sawRunning) continue;
+			child.idleWaiters.delete(waiter);
+			waiter.resolve(child.state);
+		}
+	}
+
+	/**
+	 * Leave the parent agent a record of a user-prompted child turn without
+	 * waking it, like a finished `/tan`: appended to its context now when it is
+	 * idle, else queued for its next prompt (`deliverAs: "nextTurn"`). A nested
+	 * parent homed on a worker thread has no such channel and gets no note.
+	 */
+	async #noteParent(
+		child: ChildStream,
+		request: string,
+		steered: boolean,
+		stopReason: PromptResponse["stopReason"],
+		turnEnd: ChildTurnEnd | undefined,
+	): Promise<void> {
+		const nested = AgentRegistry.global().get(child.parentAgentId)?.session;
+		const parent =
+			child.parentSessionId === this.#protocolSessionId
+				? this.#session
+				: nested instanceof AgentSession
+					? nested
+					: undefined;
+		if (!parent) {
+			logger.debug("ACP subagent user turn: parent has no local session for a note", { id: child.agentId });
+			return;
+		}
+		const reply = turnEnd?.reply.trim() ?? "";
+		const content = prompt.render(userTurnNoteTemplate, {
+			agentId: child.agentId,
+			steered,
+			request: escapeHarnessTags(truncate(request.trim(), NOTE_REQUEST_MAX_CHARS)),
+			reply: escapeHarnessTags(truncate(reply, NOTE_REPLY_MAX_CHARS)),
+			stopReason,
+		});
+		try {
+			await parent.sendCustomMessage(
+				{
+					customType: ACP_SUBAGENT_USER_TURN_MESSAGE_TYPE,
+					content,
+					display: false,
+					attribution: "agent",
+					details: { agentId: child.agentId, stopReason },
+				},
+				{ deliverAs: "nextTurn" },
+			);
+		} catch (error) {
+			logger.warn("Failed to note an ACP subagent user turn on its parent", {
+				id: child.agentId,
+				error: String(error),
+			});
+		}
+	}
+
+	/** Every `subagent_update` carries the child's current capabilities in `_meta.omp`. */
 	#sendUpdate(child: ChildStream, patch: { title?: string; description?: string; state?: SubagentWorkState }): void {
+		child.capabilities = this.#capabilities(child);
 		this.#deliver({
 			sessionId: child.parentSessionId,
-			update: { sessionUpdate: "subagent_update", sessionId: child.sessionId, ...patch },
+			update: {
+				sessionUpdate: "subagent_update",
+				sessionId: child.sessionId,
+				...patch,
+				_meta: { omp: { ...child.capabilities } },
+			},
 		});
 	}
 

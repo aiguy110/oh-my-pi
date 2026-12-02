@@ -4191,7 +4191,7 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 	const maxRuntimeMs = options.maxRuntimeMs ?? 0;
 	const softRequestBudget = options.softRequestBudget ?? 0;
 	const softRequestBudgetNotice = options.softRequestBudgetNotice ?? softRequestBudget > 0;
-	session.setIrcWakeTurnObserver(records => {
+	session.setIrcWakeTurnObserver((records, context) => {
 		// Autonomous IRC wake turns reuse the session's YieldTool just like
 		// runSubagentFollowUpTurn; clear the prior run's incremental-section flag
 		// and retry counters so this wake turn's guards see only its own state.
@@ -4224,6 +4224,15 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 		// a job, before the ref goes idle.
 		const ownerId = AgentRegistry.global().get(id)?.parentId;
 		const ownerWoken = wakeSources(records, id).some(source => source.from === ownerId);
+		// A focused-session user prompt is the operator driving this agent (#14428):
+		// like a parent follow-up, its message-result reply is the agent's new result.
+		// A prompt that keeps the turn quiet (an ACP client talking to a subagent
+		// session leaves the parent its own note) sends the parent nothing.
+		const userPrompted = records.some(record =>
+			record.role === "user" ? record.attribution === "user" : record.role === "developer" && record.userInitiated,
+		);
+		const quietUserTurn = userPrompted && context?.deliverResultToParent === false;
+		const deliverUserResult = userPrompted && !quietUserTurn;
 		// Cancelling the job cancels the turn it stands for.
 		const jobCancel = new AbortController();
 		// The turn's finished tool calls, which the job's widget reads like a first run's.
@@ -4308,7 +4317,10 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 			signal: jobCancel.signal,
 			onProgress: progress => reportJobProgress?.(progress),
 			onToolResult: result => appendToolResult(tools, result),
-			onYieldAccepted: registerWakeJob,
+			// An accepted yield of a quiet user turn stays out of the parent's jobs.
+			onYieldAccepted: () => {
+				if (!quietUserTurn) registerWakeJob();
+			},
 		});
 
 		const lifecycle = emitSubagentStarted(options, agent, { id, detached: true, sessionFile, index });
@@ -4324,11 +4336,6 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 			ownerPrompted = true;
 			registerWakeJob();
 		});
-		// A focused-session user prompt is the operator driving this agent (#14428):
-		// like a parent follow-up, its message-result reply is the agent's new result.
-		const userPrompted = records.some(record =>
-			record.role === "user" ? record.attribution === "user" : record.role === "developer" && record.userInitiated,
-		);
 		return async turnError => {
 			unsubscribeTurn();
 			unsubscribeParentSteer();
@@ -4407,7 +4414,7 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 					detached: true,
 					followUpTurn: true,
 					undriven: true,
-					publishMessageResult: ownerWoken || ownerPrompted || userPrompted,
+					publishMessageResult: ownerWoken || ownerPrompted || deliverUserResult,
 					// A cancelled wake job must not replace the accepted result.
 					signal: jobCancel.signal,
 					sessionFile,
@@ -4425,7 +4432,9 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				// A focused-user result can complete without a registered wake job;
 				// enqueue its delivery without reserving an execution slot.
 				const messageResult =
-					(userPrompted || ownerPrompted) && !usesYield(options.outputSchema) && result?.outputPath !== undefined;
+					(deliverUserResult || ownerPrompted) &&
+					!usesYield(options.outputSchema) &&
+					result?.outputPath !== undefined;
 				if (messageResult && !wakeJob && ownerId && session.asyncJobManager && result) {
 					const text = formatTaskResultSummary(result, { totalDurationMs: result.durationMs });
 					try {

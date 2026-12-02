@@ -18,7 +18,7 @@ import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
 import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import type { AgentSession, TurnObservationContext } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { IrcBridge, type IrcBridgeHost } from "@oh-my-pi/pi-coding-agent/session/irc-bridge";
 import {
 	attachIrcWakeTurnMonitor,
@@ -43,7 +43,10 @@ const ACCEPTED = '{"report":"accepted verdict"}';
 /** The output schema a structured (yield-returning) agent such as a workpool worker carries; ACCEPTED satisfies it. */
 const REPORT_SCHEMA = { type: "object", properties: { report: { type: "string" } }, required: ["report"] };
 
-type WakeObserver = (records: AgentMessage[]) => ((error?: unknown) => void | Promise<void>) | undefined;
+type WakeObserver = (
+	records: AgentMessage[],
+	context?: TurnObservationContext,
+) => ((error?: unknown) => void | Promise<void>) | undefined;
 
 interface SessionHarness {
 	session: AgentSession;
@@ -526,6 +529,34 @@ describe("runSubprocess result acceptance", () => {
 			blocker.resolve("finished");
 			await jobs.waitForAll();
 		}
+	});
+
+	it("sends the parent nothing for user turns that asked to stay quiet, neither a reply nor a re-yield", async () => {
+		const jobs = manager();
+		const delivered: string[] = [];
+		jobs.registerDeliverySink("Parent", (_jobId, text) => {
+			delivered.push(text);
+		});
+		const harness = createHarness({ asyncJobManager: jobs });
+		const observer = idleChild(harness, artifactsDir);
+		await writeAccepted(artifactsDir);
+		const userTurn = (text: string): AgentMessage[] => [
+			{ role: "user", content: text, attribution: "user", timestamp: Date.now() },
+		];
+
+		const answered = observer(userTurn("what did you find?"), { deliverResultToParent: false });
+		harness.emitAssistantText("only for the user");
+		await answered?.(undefined);
+		// The reply is not the agent's new result: `agent://` still serves the accepted one.
+		await expectAcceptedKept(artifactsDir);
+
+		const yielded = observer(userTurn("submit that"), { deliverResultToParent: false });
+		harness.emitTerminalYield({ report: "re-yielded for the user" });
+		expect(jobs.getRunningJobs({ ownerId: "Parent" })).toEqual([]);
+		await yielded?.(undefined);
+		await jobs.drainDeliveries({ timeoutMs: 1000 });
+
+		expect(delivered).toEqual([]);
 	});
 
 	it("keeps the accepted artifact and sidecar when the parent cancels its wake job before finalization", async () => {
