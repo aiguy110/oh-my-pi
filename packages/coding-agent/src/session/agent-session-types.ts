@@ -513,6 +513,14 @@ export interface PromptOptions {
 	/** Delegator's open-endedness description (task tool `solutionSpace`); replaces the prompt as `auto` thinking classification input. */
 	solutionSpace?: string;
 	/**
+	 * For a user prompt that starts a turn on a kept-alive subagent: whether that
+	 * turn's reply or accepted `yield` reaches the parent as an async result
+	 * (default `true`, the Agent Hub behaviour). `false` keeps the turn between
+	 * the user and the subagent; ACP subagent sessions leave the parent a
+	 * non-waking note instead.
+	 */
+	deliverResultToParent?: boolean;
+	/**
 	 * Called synchronously once this prompt is admitted: idle, at the start of
 	 * #promptWithMessage's own turn setup (before preflight, image
 	 * normalization, or provider dispatch); while streaming, once the message
@@ -541,6 +549,12 @@ export interface PromptOptions {
 	 * prompt before anything is sent.
 	 */
 	followUps?: readonly PromptFollowUp[];
+}
+
+/** What the turn observer (`AgentSession.setIrcWakeTurnObserver`) learns about the user prompt that opened a turn. */
+export interface TurnObservationContext {
+	/** {@link PromptOptions.deliverResultToParent} of that prompt. */
+	deliverResultToParent?: boolean;
 }
 
 /** Payload for {@link AgentSession.setPromptDropped}: a user prompt cancelled

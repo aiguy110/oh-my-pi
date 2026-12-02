@@ -43,6 +43,42 @@ Tandem-only commits (never upstream):
   `scripts/tandem-known-failures.txt`, `.github/workflows/tandem-rebase.yml`
   and `.github/tandem-rebase-agent.md` (see Rebasing below).
 
+- `feat(acp): let clients prompt, cancel and hand off subagent sessions` —
+  Tandem's interactive extension of #15043 (see below). Not yet proposed
+  upstream.
+
+## Driving subagent sessions (Tandem extension of #15043)
+
+- Every `subagent_update` carries `_meta: { omp: { canPrompt, canCancel } }`,
+  re-sent whenever either flag changes. A child is promptable when its
+  session is live or its transcript is resumable, and cancellable while
+  it runs with a live session.
+- `session/prompt` with a child id steers a running child at its next step
+  boundary without interrupting it, or starts a new turn with an idle child
+  (reviving it when parked). The response follows the child's idle
+  `subagent_update`, with `cancelled`, `max_tokens`, `refusal` or `end_turn`.
+  A child that can no longer be revived fails with `-32600`,
+  `data: { sessionId, reason: "subagent_unavailable" }`.
+- The turn's reply is not delivered as a result to the parent. A live parent
+  in the same process gets a hidden `acp-subagent-user-turn` note instead,
+  with the user message and reply truncated. The note enters the parent's
+  context immediately when idle or with its next prompt when busy (an abort
+  before then drops it). It never starts a turn.
+- `session/cancel` with a child id aborts only that child's current run
+  (including a prompt still reviving it). The parent keeps running and the
+  child stays registered and promptable.
+- `_omp/subagent/send_to_parent` with `{ sessionId: <child id>, text?: string }`
+  sends `text`, or the child's latest reply by default (an `agent://<id>`
+  pointer after a `yield`), to the parent as an IRC message from the child.
+  An idle ACP root runs it as a client turn (`{ delivery: "turn", stopReason }`);
+  the response waits for that turn and cancelling the root stops it. A busy
+  root or a subagent parent returns `{ delivery: "injected" | "woken" | "revived" }`.
+  With nothing to send the request fails with `-32602`, `reason: "no_result"`.
+  `initialize` advertises `_meta.omp.subagentSendToParent: true` to clients
+  that negotiated `subagents`.
+- Only children seen live by this process are addressable. Restarting omp
+  does not re-expose children of a reloaded session.
+
 ## Upstream coverage
 
 As of 19.4.1 none of the carried PRs is merged and upstream has no equivalent
@@ -100,8 +136,9 @@ the ACP server with Tandem's Bun (`~/.tandem/bun/bun`), not an older system Bun.
 
 ## Retiring the fork
 
-Retire once all four PRs (or equivalents) ship in a release. #15043 is the
-only one still open; #12716, #14472 and #14797 were closed unmerged by the
-stale bot and would need reopening (or an upstream equivalent):
+Retire once upstream ships equivalents for the four PRs and the Tandem-only
+features Tandem still needs, including interactive subagent sessions. #15043
+is the only PR still open; #12716, #14472 and #14797 were closed unmerged by
+the stale bot and would need reopening (or an upstream equivalent):
 
     tandem acp upstream omp --constraint '^<version>'
