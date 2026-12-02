@@ -1,0 +1,213 @@
+# Tandem fork rebase (not for upstream).
+#
+# When npm has a newer @oh-my-pi/pi-coding-agent than tandem-fork.json's
+# upstreamVersion, rebase this branch onto the release tag, verify, and
+# force-push it. Tandem (follow: auto) adopts the new tip on its own.
+# If the scripted path stops (conflict, check, or test failure), an AI agent
+# gets one attempt (.github/tandem-rebase-agent.md), then the script resumes.
+#
+# Setup (Settings → Secrets and variables → Actions):
+#   secrets.TANDEM_DEPLOY_KEY  required. Private half of a write-enabled deploy
+#                              key on this repo (Settings → Deploy keys).
+#                              GITHUB_TOKEN cannot push a rebase that changes
+#                              upstream's .github/workflows files; a deploy key can.
+#   AI agent (optional; without one a stopped rebase just fails the run):
+#   vars.TANDEM_AI_AGENT       `claude` (Claude Code) or `omp`. Default:
+#                              `claude` if CLAUDE_CODE_OAUTH_TOKEN is set,
+#                              else `omp`.
+#   secrets.CLAUDE_CODE_OAUTH_TOKEN  for `claude`: `claude setup-token` on a
+#                              Pro/Max account (uses the subscription).
+#   secrets.ANTHROPIC_API_KEY  for `claude` or `omp`.
+#   secrets.OPENROUTER_API_KEY / OPENAI_API_KEY   for `omp`.
+#   vars.TANDEM_AI_MODEL       model for the agent, e.g. `opus` (claude) or
+#                              `openrouter/anthropic/claude-opus-5` (omp).
+#   vars.TANDEM_AI_MAX_COST    omp only: USD cap per run (default 20).
+#
+# Scheduled runs only fire from the default branch, so `tandem` must be the
+# repository's default branch.
+
+name: Tandem fork rebase
+
+on:
+   schedule:
+      - cron: "41 */6 * * *"
+   workflow_dispatch:
+      inputs:
+         version:
+            description: Upstream version to rebase onto (default latest on npm)
+            type: string
+            required: false
+         ai:
+            description: Let the AI agent finish a stopped rebase
+            type: boolean
+            default: true
+
+permissions:
+   contents: read
+
+concurrency:
+   group: tandem-rebase
+   cancel-in-progress: false
+
+jobs:
+   probe:
+      if: github.repository == 'aiguy110/oh-my-pi'
+      runs-on: ubuntu-latest
+      timeout-minutes: 5
+      outputs:
+         behind: ${{ steps.probe.outputs.behind }}
+      steps:
+         - id: probe
+           env:
+              GH_TOKEN: ${{ github.token }}
+              WANT: ${{ inputs.version }}
+           run: |
+              set -euo pipefail
+              manifest="$(gh api "repos/${GITHUB_REPOSITORY}/contents/tandem-fork.json?ref=tandem" -H 'Accept: application/vnd.github.raw')"
+              pkg="$(jq -r .upstreamPackage <<<"$manifest")"
+              have="$(jq -r .upstreamVersion <<<"$manifest")"
+              want="${WANT:-$(curl -fsSL "https://registry.npmjs.org/${pkg}/latest" | jq -r .version)}"
+              echo "baseline $have, upstream $want"
+              echo "behind=$([ "$have" != "$want" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+   rebase:
+      needs: probe
+      if: needs.probe.outputs.behind == 'true'
+      runs-on: ubuntu-latest
+      timeout-minutes: 150
+      # AI credentials are only exposed to the agent steps, never to the
+      # install/check/test steps that run upstream's new code.
+      env:
+         HAS_CLAUDE_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+         HAS_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.OPENROUTER_API_KEY != '' || secrets.OPENAI_API_KEY != '' }}
+      steps:
+         - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+           with:
+              ref: tandem
+              fetch-depth: 0
+              filter: blob:none
+              ssh-key: ${{ secrets.TANDEM_DEPLOY_KEY }}
+
+         - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+           with:
+              bun-version: latest
+
+         # The rebase rewrites the tree under the running workflow, and the
+         # Tandem-only commits holding the script and prompt are not applied
+         # yet while a conflict is open, so run them from a copy.
+         - name: Prepare
+           run: |
+              set -euo pipefail
+              git config user.name "tandem-rebase[bot]"
+              git config user.email "tandem-rebase@users.noreply.github.com"
+              echo "TOOLS=$RUNNER_TEMP/tandem" >> "$GITHUB_ENV"
+              mkdir -p "$RUNNER_TEMP/tandem"
+              cp scripts/tandem-rebase.ts scripts/tandem-known-failures.txt .github/tandem-rebase-agent.md "$RUNNER_TEMP/tandem/"
+
+         - name: Rebase and verify
+           id: rebase
+           continue-on-error: true
+           env:
+              VERSION: ${{ inputs.version }}
+           run: |
+              set -o pipefail
+              bun "$TOOLS/tandem-rebase.ts" --push ${VERSION:+--version "$VERSION"} 2>&1 | tee "$TOOLS/rebase.log"
+
+         - name: Pick AI agent
+           id: agent
+           if: steps.rebase.outcome == 'failure' && steps.rebase.outputs.status != 'error' && (github.event_name == 'schedule' || inputs.ai)
+           env:
+              AGENT: ${{ vars.TANDEM_AI_AGENT }}
+              VERSION: ${{ steps.rebase.outputs.version }}
+              OLD_VERSION: ${{ steps.rebase.outputs['old-version'] }}
+              STATUS: ${{ steps.rebase.outputs.status }}
+           run: |
+              set -euo pipefail
+              agent="${AGENT:-}"
+              if [ -z "$agent" ]; then
+                if [ "$HAS_CLAUDE_TOKEN" = true ]; then agent=claude
+                elif [ "$HAS_API_KEY" = true ]; then agent=omp
+                fi
+              fi
+              echo "agent=$agent" >> "$GITHUB_OUTPUT"
+              if [ -z "$agent" ]; then echo "::warning::no AI agent configured; a person has to finish this rebase"; exit 0; fi
+              {
+                cat "$TOOLS/tandem-rebase-agent.md"
+                echo
+                echo "## Run details"
+                echo
+                echo "- version: $VERSION (tag v$VERSION)"
+                echo "- previous baseline: $OLD_VERSION"
+                echo "- stopped with: $STATUS"
+                echo
+                echo "Last 150 lines of the rebase script's output:"
+                echo
+                echo '```'
+                tail -n 150 "$TOOLS/rebase.log"
+                echo '```'
+              } > "$TOOLS/prompt.md"
+
+         - name: AI agent (Claude Code)
+           if: steps.agent.outputs.agent == 'claude'
+           timeout-minutes: 90
+           env:
+              CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+              ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+              MODEL: ${{ vars.TANDEM_AI_MODEL }}
+           run: |
+              set -euo pipefail
+              npm install -g @anthropic-ai/claude-code
+              claude -p --dangerously-skip-permissions --output-format stream-json --verbose \
+                ${MODEL:+--model "$MODEL"} < "$TOOLS/prompt.md" | tee "$TOOLS/agent.jsonl"
+
+         - name: AI agent (omp)
+           if: steps.agent.outputs.agent == 'omp'
+           timeout-minutes: 90
+           env:
+              ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+              OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+              OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+              MODEL: ${{ vars.TANDEM_AI_MODEL }}
+              MAX_COST: ${{ vars.TANDEM_AI_MAX_COST || '20' }}
+           run: |
+              set -euo pipefail
+              bun add -g @oh-my-pi/pi-coding-agent
+              omp -p --auto-approve --no-title --max-time 85m --max-cost "$MAX_COST" \
+                --session-dir "$TOOLS/omp-session" ${MODEL:+--model "$MODEL"} @"$TOOLS/prompt.md" \
+                | tee "$TOOLS/agent.log"
+
+         - name: Resume, verify and push
+           id: resume
+           if: steps.agent.outputs.agent != ''
+           env:
+              VERSION: ${{ steps.rebase.outputs.version }}
+           run: |
+              set -o pipefail
+              bun "$TOOLS/tandem-rebase.ts" --resume --push --version "$VERSION" \
+                --known-failures scripts/tandem-known-failures.txt 2>&1 | tee "$TOOLS/resume.log"
+
+         # Leave the work where a person can pick it up.
+         - name: Save work in progress
+           if: failure() || (steps.rebase.outcome == 'failure' && steps.resume.outcome != 'success')
+           env:
+              VERSION: ${{ steps.rebase.outputs.version }}
+           run: |
+              {
+                git status
+                echo; git log --oneline -n 30
+                echo; git diff
+              } > "$TOOLS/state.txt" 2>&1
+              if [ -n "$VERSION" ] && ! [ -d "$(git rev-parse --git-path rebase-merge)" ] && ! [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
+                git push --force origin "HEAD:refs/heads/tandem-wip/v$VERSION" \
+                  && echo "::notice::work in progress pushed to tandem-wip/v$VERSION"
+              fi
+              echo "::error::rebase onto v$VERSION did not finish; see the tandem-rebase artifact"
+              exit 1
+
+         - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+           if: always()
+           with:
+              name: tandem-rebase
+              path: ${{ runner.temp }}/tandem
+              if-no-files-found: ignore
+              retention-days: 30
