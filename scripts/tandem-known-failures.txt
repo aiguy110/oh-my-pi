@@ -1,0 +1,4 @@
+# Focused-test failures that also reproduce on plain upstream at the current
+# baseline tag; scripts/tandem-rebase.ts tolerates exactly these ids.
+# One id per line: <package dir>/<test file> > <describe…> > <test name>
+# Remove an entry once it passes again.
