@@ -61,6 +61,14 @@ A room can also end on its own: the relay closes it for good, or the host's send
 
 Guest ownership begins before replica activation and lasts through restoration of the previous local session. Neither joining, resynchronizing, nor a failed join may publish the replica as a local host. Leaving waits for restoration; a restoration failure is reported and keeps hosting blocked. An explicit stop during restoration suppresses its pending automatic restart without cancelling the restoration itself.
 
+### Sharing ACP sessions
+
+`omp config set collab.autoStart view` also shares each new or loaded `omp acp` session after setup finishes. ACP clients keep exclusive control of prompts, interrupts, and approvals. `off` and `control` do not start ACP rooms.
+
+Use `omp collab list` to find the session, then `omp join "$(omp collab link <instanceId> --view)"` to watch it from another terminal. Use the instance ID, not the PID, if the ACP process hosts multiple sessions. Closing an ACP session ends only its room.
+
+Restart or reopen a session to pick up a config change. A view link grants access to the live conversation and its subagent transcripts; share it only with people you want to see that content.
+
 ### Listing active local hosts
 
 Suspension suppresses session data, joins, and guest actions; it does not suppress termination of an existing room-local dialog. An ended dialog carries only its request ID, so guests can dismiss it even if `/resume` later rolls back. The first authenticated answer to an existing dialog is retained while the target session is provisional and applied only if the original room resumes with the writer still authorized. Commit, stop, and local cancellation cannot apply that answer to another session. Joins during that provisional window must be retried once it settles. `/collab status` prints the room's published access level, so a view-only room never exposes its internal control link through status.
@@ -79,7 +87,7 @@ omp collab link <instanceId|pid> --view  # print its view-only browser URL
 omp collab link <instanceId> --json      # {"version": 1, "instanceId", "generation", "access", "url"}
 ```
 
-Each host row carries a stable `instanceId` (random per process, kept across the rooms that process hosts), the room `generation` (increments every time the process starts a new room, e.g. on `/resume`), PID, session ID and name, working directory, model, start time, participant count, whether the relay connection is currently open, whether a host-side question is waiting for a writable guest (`inputRequired`), whether the session is running a turn (`busy`, rendered `working` or `idle`), and the highest `access` the registry will hand out (`view` or `control`). Hosts are sorted by start time, then PID, then instance ID. An empty result ("No active Collab hosts.") is a successful outcome, not an error.
+Each host row carries a stable `instanceId` (random per interactive process or managed ACP session), the room `generation` (increments when that host starts a new room, e.g. on `/resume`), PID, session ID and name, working directory, model, start time, participant count, whether the relay connection is currently open, whether a host-side question is waiting for a writable guest (`inputRequired`), whether the session is running a turn (`busy`, rendered `working` or `idle`), and the highest `access` the registry will hand out (`view` or `control`). Hosts are sorted by start time, then PID, then instance ID. An empty result ("No active Collab hosts.") is a successful outcome, not an error.
 
 `inputKind` distinguishes a permission (`"approval"`) from a question in an ask or form (`"ask"`) and any other mirrored picker or editor (`"dialog"`, including a slash command's picker). When more than one is pending, that order is their priority. It is `null` when nothing is pending. If a host omits the field or reports a kind the client does not recognize, the listing omits `inputKind` and still reports `inputRequired`. Neither field carries the prompt or its answers.
 
@@ -160,7 +168,7 @@ Set `collab.webUrl` when the browser UI is hosted separately from the websocket 
 | `collab.relayUrl`     | `wss://my.omp.sh`     | Relay used by `/collab` when no relay is passed inline                                                         |
 | `collab.webUrl`       | empty                 | Browser UI URL for `/collab` links; empty derives from relay; explicit `http://` is allowed only for localhost |
 | `collab.displayName`  | OS username           | Name shown to other participants                                                                               |
-| `collab.autoStart`    | `off`                 | `view` / `control`: host every interactive session as it starts and publish it to the local registry           |
+| `collab.autoStart`    | `off`                 | Auto-host interactive sessions with `view` or `control`; ACP sessions host only with `view`                   |
 | `share.serverUrl`     | `https://my.omp.sh/s` | Share viewer/upload base used by `/share` (links are `<base>/<id>#<key>`)                                      |
 | `share.store`         | `blob`                | `/share` uploads to the blob server; `gist` uses an authenticated secret gist with blob fallback               |
 | `share.redactSecrets` | `true`                | Run the secret obfuscator over `/share` snapshots before upload                                                |
