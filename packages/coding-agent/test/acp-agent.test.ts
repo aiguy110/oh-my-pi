@@ -10,6 +10,13 @@ import type { Message, Model } from "@oh-my-pi/pi-ai";
 import type { MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import { type CollabFrame, parseCollabLink } from "@oh-my-pi/pi-coding-agent/collab/protocol";
+import {
+	type CollabHostSnapshot,
+	listCollabHosts,
+	resolveCollabHostLink,
+} from "@oh-my-pi/pi-coding-agent/collab/registry";
+import { cfgCollabAutoStart, cfgCollabRelayUrl } from "@oh-my-pi/pi-coding-agent/collab/settings";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import type { ExtensionAskDialogResult, ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
@@ -69,9 +76,11 @@ import {
 	zPromptResponse,
 	zSessionNotification,
 } from "@oh-my-pi/pi-utils/acp";
+import { startLocalRelay } from "../../collab-web/scripts/local-relay";
 import type { ContextUsage } from "../src/modes/view-model/status-line/types";
 import { TOOL_NAME as DELAYED_MCP_TOOL_NAME } from "./fixtures/delayed-tool-mcp";
 import { createTestSession, disposeTestSessions, harnessDir } from "./helpers/t-agent-session-7";
+import { joinRawGuest, runDeferred } from "./helpers/tcodingagen21";
 
 import { cfgMcpAcpServers, cfgMcpStartupTimeoutMs } from "@oh-my-pi/pi-coding-agent/mcp/settings";
 import { cfgPlanAutosave, cfgPlanAutosaveDir, cfgPlanEnabled } from "@oh-my-pi/pi-coding-agent/plan-mode/settings";
@@ -170,6 +179,7 @@ class FakeAgentSession {
 	customCommands: unknown[] = [];
 	extensionRunner: ExtensionRunner | undefined = undefined;
 	isStreaming = false;
+	isAborting = false;
 	queuedMessageCount = 0;
 	systemPrompt = "system";
 	disposed = false;
@@ -238,6 +248,10 @@ class FakeAgentSession {
 
 	emit(...events: object[]): void {
 		for (const event of events) for (const listener of this.#listeners) listener(event as AgentSessionEvent);
+	}
+
+	emitNotice(level: "info" | "warning" | "error", message: string, source?: string): void {
+		this.emit({ type: "notice", level, message, source });
 	}
 
 	/** Streams `events`, persists `message`, then ends the run with it. */
@@ -468,8 +482,12 @@ function settlesThisTick(promise: Promise<unknown>): Promise<boolean> {
 	return Promise.race([promise.then(() => true), Bun.sleep(0).then(() => false)]);
 }
 
-async function until(predicate: () => boolean, attempts = 20, delayMs = 0): Promise<void> {
-	for (let i = 0; i < attempts && !predicate(); i++) await Bun.sleep(delayMs);
+async function until(predicate: () => boolean | Promise<boolean>, attempts = 20, delayMs = 0): Promise<void> {
+	for (let i = 0; i < attempts; i++) {
+		const result = predicate();
+		if (typeof result === "boolean" ? result : await result) return;
+		await Bun.sleep(delayMs);
+	}
 }
 
 function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -736,6 +754,118 @@ async function openPlanSession(options: HarnessOptions = {}, configure?: (harnes
 
 const modeIds = (harness: AgentHarness, from = 0) =>
 	updatesOf(harness, "current_mode_update", undefined, from).map(update => update.currentModeId);
+
+describe("ACP Collab hosting", () => {
+	it("mirrors only the joined ACP session through a view link and withdraws rooms independently", async () => {
+		const harness = await createHarness();
+		const home = spyOn(os, "homedir").mockReturnValue(path.join(harness.cwdA, "collab-home"));
+		const relay = startLocalRelay();
+		const registry = AgentRegistry.global();
+		const registered: AgentRef[] = [];
+		try {
+			cfgCollabRelayUrl.set(Settings.instance, relay.url);
+			const open = (cwd: string) => harness.agent.newSession({ cwd, mcpServers: [] });
+			for (const access of ["off", "control"] as const) {
+				cfgCollabAutoStart.set(Settings.instance, access);
+				await open(harness.cwdA);
+			}
+			cfgCollabAutoStart.set(Settings.instance, "view");
+			const first = (await open(harness.cwdA)).sessionId;
+			const second = (await open(harness.cwdB)).sessionId;
+
+			// The harness substitutes the provider-facing session, so seed the
+			// real process registry with both roots and their real transcript files.
+			for (const id of [first, second]) {
+				await promptText(harness, id, `history for ${id}`);
+				const session = harness.findSession(id)!;
+				await session.sessionManager.flush();
+				registered.push(
+					registry.register({
+						id,
+						displayName: id,
+						kind: "main",
+						session: session as unknown as AgentSession,
+						sessionFile: session.sessionManager.getSessionFile(),
+					}),
+				);
+			}
+
+			let hosts: CollabHostSnapshot[] = [];
+			// Registry publication crosses real WebSocket and IPC boundaries.
+			await until(
+				async () => {
+					hosts = await listCollabHosts();
+					return [first, second].every(id => hosts.some(host => host.sessionId === id));
+				},
+				100,
+				10,
+			);
+			expect(hosts.map(host => host.sessionId).sort()).toEqual([first, second].sort());
+
+			const joinRoom = async (id: string, cwd: string) => {
+				const host = hosts.find(candidate => candidate.sessionId === id)!;
+				expect(host).toMatchObject({ access: "view", cwd, relayConnected: true });
+				await expect(resolveCollabHostLink(host.instanceId, "control")).rejects.toMatchObject({
+					code: "access_unavailable",
+				});
+				const link = await resolveCollabHostLink(host.instanceId, "view");
+				const parsed = parseCollabLink(link.url);
+				if ("error" in parsed) throw new Error(parsed.error);
+				expect(parsed.writeToken).toBeUndefined();
+
+				const livePrompts: unknown[] = [];
+				const onFrame = (frame: CollabFrame) => {
+					if (frame.t === "entry" && frame.entry.type === "message" && frame.entry.message.role === "user") {
+						livePrompts.push(frame.entry.message.content);
+					}
+				};
+				const guest = await joinRawGuest(link.url, { onFrame });
+				const welcome = await guest.expect("welcome");
+				expect(welcome).toMatchObject({ readOnly: true, header: { id } });
+				expect(welcome.agents.map(agent => agent.id)).toEqual([id]);
+
+				const fetchTranscript = async (agentId: string) => {
+					guest.send({ t: "fetch-transcript", reqId: 1, agentId, fromByte: 0 });
+					return guest.expect("transcript");
+				};
+				return { host, guest, link, livePrompts, fetchTranscript };
+			};
+			const a = await joinRoom(first, harness.cwdA);
+			const b = await joinRoom(second, harness.cwdB);
+			expect(a.link.url).not.toBe(b.link.url);
+			expect(await a.fetchTranscript(second)).toMatchObject({ text: "", error: "no transcript available" });
+			expect((await b.fetchTranscript(second)).text).toContain(`history for ${second}`);
+
+			a.guest.send({ t: "prompt", text: "guest write must be refused" });
+			expect((await a.guest.expect("error")).message).toContain("read-only");
+			await promptText(harness, first, "first owner prompt");
+			await promptText(harness, second, "second owner prompt");
+			// A directed reply is ordered after the live entries already queued by the host.
+			await Promise.all([a.fetchTranscript(first), b.fetchTranscript(second)]);
+			expect(a.livePrompts).toEqual(["first owner prompt"]);
+			expect(b.livePrompts).toEqual(["second owner prompt"]);
+			expect(harness.findSession(first)?.promptCalls).toEqual([`history for ${first}`, "first owner prompt"]);
+
+			const goodbye = a.guest.expect("bye");
+			await harness.agent.closeSession({ sessionId: first });
+			await goodbye;
+			expect(await resolveCollabHostLink(b.host.instanceId, "view")).toEqual(b.link);
+			expect((await listCollabHosts()).map(host => host.sessionId)).toEqual([second]);
+			await promptText(harness, second, "still live after first close");
+			await b.fetchTranscript(second);
+			expect(b.livePrompts).toEqual(["second owner prompt", "still live after first close"]);
+
+			await harness.agent.dispose();
+			expect(await listCollabHosts()).toEqual([]);
+		} finally {
+			await runDeferred();
+			await harness.agent.dispose();
+			for (const ref of registered) registry.unregister(ref.id, ref);
+			relay.stop();
+			home.mockRestore();
+		}
+	});
+});
 
 describe("ACP agent", () => {
 	it("keeps the ACP handle after the durable session changes", async () => {
