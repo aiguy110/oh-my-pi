@@ -53,7 +53,7 @@ export const cfgCollabAutoStart = register({
 		group: "Collab",
 		label: "Auto Start",
 		description:
-			"Host every interactive session via collab.relayUrl as it starts and publish it to the local registry (omp collab list); rooms rotate on session switch",
+			"Auto-host interactive sessions, or ACP sessions in View mode, via collab.relayUrl and publish them to omp collab list",
 		options: [
 			{ value: "off", label: "Off", description: "Share only when /collab is run" },
 			{
