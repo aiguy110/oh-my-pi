@@ -138,6 +138,11 @@
 - `/fast` and `/ultrafast` TUI autocomplete again show whether Fast or Ultrafast is on, instead of only the static description ([#21404](https://github.com/can1357/oh-my-pi/pull/21404) by [@jchanghong023](https://github.com/jchanghong023))
 - `omp mv` no longer fails on a stale or partially written session draft marker left by a crashed session, and no longer reads dead sessions' markers ([#21398](https://github.com/can1357/oh-my-pi/pull/21398) by [@jchanghong023](https://github.com/jchanghong023))
 - The status line's active-time meter and spinner stop when the session reports idle, even if no `agent_end` reaches the UI, instead of counting up for the rest of the session ([#21399](https://github.com/can1357/oh-my-pi/pull/21399) by [@jchanghong023](https://github.com/jchanghong023))
+### Added
+
+- ACP clients that negotiated subagent sessions can message a subagent with `session/prompt` on its child session (a running subagent takes it without being interrupted, an idle one wakes for a new turn), stop only that subagent with `session/cancel`, and hand its latest reply to its parent with `_omp/subagent/send_to_parent`. Each `subagent_update` says whether prompting and cancelling are available in `_meta.omp`, and the parent gets a quiet note of the exchange instead of being woken
+- `omp acp` sessions can be watched live through Collab when `collab.autoStart` is `view`; the ACP client keeps control.
+- ACP `tool_call` updates carry the call's intent label as `_meta.intent` (live and on session load), so clients can show it beside command and eval titles that otherwise hide it ([#21517](https://github.com/can1357/oh-my-pi/pull/21517))
 
 ## [19.4.1] - 2026-12-01
 
