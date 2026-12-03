@@ -208,16 +208,22 @@ interface PendingCollabUiRequest {
 	retainOnReconnect?: boolean;
 }
 
-/**
- * Identity a host publishes to the local registry. The controller that owns
- * hosting supplies a process-lifetime `instanceId` and bumps `generation` for
- * every room it starts; `access` caps what the registry hands out for this
- * room (the room itself always carries a write token for its own links).
- */
+/** Session state and optional terminal presentation needed by a Collab host. */
+export type CollabHostContext = Pick<InteractiveModeContext, "session" | "sessionManager" | "settings"> &
+	Partial<
+		Pick<
+			InteractiveModeContext,
+			"collabHost" | "eventBus" | "subagentEventBus" | "showStatus" | "statusLine" | "updatePendingMessagesDisplay"
+		>
+	>;
+
+/** Identity and access a host publishes to the local registry. */
 export interface CollabHostOptions {
 	instanceId?: string;
 	generation?: number;
 	access?: CollabAccess;
+	/** Mint no write token and share only this session's agent tree (used by ACP). */
+	readOnly?: boolean;
 	/**
 	 * Whether guests may drive the session yet: prompts, interrupts, and agent
 	 * commands are refused with an error frame while this returns false. Joins,
@@ -259,7 +265,7 @@ export class CollabRelayUnavailableError extends Error {
 }
 
 export class CollabHost {
-	#ctx: InteractiveModeContext;
+	#ctx: CollabHostContext;
 	#socket: CollabSocket | null = null;
 	#link = "";
 	#webLink = "";
@@ -273,6 +279,7 @@ export class CollabHost {
 	readonly #guestActionsReady: () => boolean;
 	readonly #onEnded: (() => void) | undefined;
 	readonly #access: CollabAccess;
+	readonly #readOnly: boolean;
 	#relayConnected = false;
 	#registryPublication: CollabHostPublication | null = null;
 	/** Publication still being created; teardown awaits and withdraws it. */
@@ -315,11 +322,12 @@ export class CollabHost {
 	/** Bumped on every `message_start`; keys a streaming message's superseding updates. */
 	#messageSeq = 0;
 
-	constructor(ctx: InteractiveModeContext, options: CollabHostOptions = {}) {
+	constructor(ctx: CollabHostContext, options: CollabHostOptions = {}) {
 		this.#ctx = ctx;
 		this.#instanceId = options.instanceId ?? randomBytes(8).toString("hex");
 		this.#generation = options.generation ?? 1;
-		this.#access = options.access ?? "control";
+		this.#readOnly = options.readOnly ?? false;
+		this.#access = this.#readOnly ? "view" : (options.access ?? "control");
 		this.#guestActionsReady = options.guestActionsReady ?? (() => true);
 		this.#onEnded = options.onEnded;
 		// The room mirrors the session that is active when it is created; the
@@ -509,14 +517,16 @@ export class CollabHost {
 	async start(relayUrl: string, webUrl = ""): Promise<void> {
 		if (this.ending) throw new CollabHostStoppedError("collab host already stopped");
 		const rawKey = generateRoomKey();
-		const writeToken = generateWriteToken();
+		const writeToken = this.#readOnly ? undefined : generateWriteToken();
 		const roomId = generateRoomId();
-		this.#writeToken = writeToken;
-		this.#link = formatCollabLink(relayUrl, roomId, rawKey, writeToken);
-		this.#webLink = formatCollabWebLink(relayUrl, roomId, rawKey, writeToken, webUrl);
+		this.#writeToken = writeToken ?? null;
 		this.#viewLink = formatCollabLink(relayUrl, roomId, rawKey);
 		this.#webViewLink = formatCollabWebLink(relayUrl, roomId, rawKey, undefined, webUrl);
-		const parsed = parseCollabLink(this.#link);
+		this.#link = writeToken ? formatCollabLink(relayUrl, roomId, rawKey, writeToken) : this.#viewLink;
+		this.#webLink = writeToken
+			? formatCollabWebLink(relayUrl, roomId, rawKey, writeToken, webUrl)
+			: this.#webViewLink;
+		const parsed = parseCollabLink(this.#viewLink);
 		if ("error" in parsed) throw new Error(parsed.error);
 		const firstOpen = Promise.withResolvers<void>();
 		// stop() may reject this before start() reaches its await (during key
@@ -534,7 +544,7 @@ export class CollabHost {
 		socket.onOpen = () => {
 			this.#relayConnected = true;
 			if (opened) {
-				if (!this.ending) this.#ctx.showStatus("Collab relay reconnected", relayStatus);
+				if (!this.ending) this.#ctx.showStatus?.("Collab relay reconnected", relayStatus);
 			} else {
 				opened = true;
 				firstOpen.resolve();
@@ -556,7 +566,7 @@ export class CollabHost {
 				return;
 			}
 			if (willReconnect) {
-				this.#ctx.showStatus(`Collab relay connection lost (${reason}), reconnecting…`, relayStatus);
+				this.#ctx.showStatus?.(`Collab relay connection lost (${reason}), reconnecting…`, relayStatus);
 			} else {
 				void this.#teardown();
 				this.#ctx.session.emitNotice("warning", `Collab ended: ${reason}`, "collab");
@@ -646,7 +656,7 @@ export class CollabHost {
 			publication => publication,
 			err => {
 				logger.warn("Collab host registry publication failed", { error: String(err) });
-				this.#ctx.showStatus("Collab host discovery unavailable (omp collab list will not show this session)", {
+				this.#ctx.showStatus?.("Collab host discovery unavailable (omp collab list will not show this session)", {
 					dim: true,
 				});
 				return null;
@@ -743,7 +753,7 @@ export class CollabHost {
 		this.#peers.clear();
 		this.#socket?.close();
 		this.#socket = null;
-		this.#ctx.statusLine.setCollabStatus(null);
+		this.#ctx.statusLine?.setCollabStatus(null);
 		// A publication still being created when the room ended is withdrawn
 		// before stop() resolves: a successor room reuses this instance
 		// endpoint, and this room's late cleanup must never unlink the winner.
@@ -1212,7 +1222,7 @@ export class CollabHost {
 			images && images.length > 0 ? [{ type: "text", text }, ...images] : text;
 		const details: CollabPromptDetails = { from: name };
 		if (this.#ctx.session.isStreaming) {
-			this.#ctx.updatePendingMessagesDisplay();
+			this.#ctx.updatePendingMessagesDisplay?.();
 			this.#scheduleStateBroadcast();
 		}
 		this.#ctx.session
@@ -1295,7 +1305,7 @@ export class CollabHost {
 			.abort({ reason: USER_INTERRUPT_LABEL, deliverQueuedMessages: true, detachTools: true })
 			.then(() => {
 				if (!this.#guestTrafficAllowed()) return;
-				this.#ctx.updatePendingMessagesDisplay();
+				this.#ctx.updatePendingMessagesDisplay?.();
 				session.emitNotice("info", `${name} interrupted`, "collab");
 			})
 			.catch(err => logger.warn("collab guest interrupt failed", { error: String(err) }));
@@ -1394,7 +1404,7 @@ export class CollabHost {
 		const session = this.#ctx.session;
 		// Context numbers come from the status line's facts so guests render exactly
 		// the same anchored, provider-real count the host's own status line shows.
-		const context = this.#ctx.statusLine.facts().context;
+		const context = this.#ctx.statusLine?.facts().context;
 		return {
 			isStreaming: session.isStreaming,
 			isAborting: session.isAborting,
@@ -1403,11 +1413,13 @@ export class CollabHost {
 			cwd: this.#ctx.sessionManager.getCwd(),
 			model: session.model,
 			thinkingLevel: session.thinkingLevel,
-			contextUsage: {
-				tokens: context.tokens,
-				contextWindow: context.window,
-				percent: context.window > 0 ? (context.tokens / context.window) * 100 : 0,
-			},
+			contextUsage: context
+				? {
+						tokens: context.tokens,
+						contextWindow: context.window,
+						percent: context.window > 0 ? (context.tokens / context.window) * 100 : 0,
+					}
+				: session.getContextUsage(),
 			participants: this.participants,
 		};
 	}
@@ -1423,25 +1435,27 @@ export class CollabHost {
 		}
 	}
 
+	#canShareAgent(ref: AgentRef): ref is AgentRef & { kind: "main" | "sub" } {
+		if (ref.kind === "advisor") return false;
+		// ACP can serve unrelated sessions in the same process. A room link is
+		// not authority to read their roster or request their transcripts by ID.
+		return !this.#readOnly || ref.session === this.#ctx.session || ref.history?.rootSessionId === this.#sessionId;
+	}
+
 	#snapshotAgents(): AgentSnapshot[] {
-		return (
-			AgentRegistry.global()
-				.list()
-				// Advisor transcripts are local observability only; never mirror them to
-				// guests (the wire AgentSnapshot kind has no `advisor`, and guests must not
-				// be able to chat/kill/revive them).
-				.filter((ref): ref is AgentRef & { kind: "main" | "sub" } => ref.kind !== "advisor")
-				.map(ref => ({
-					id: ref.id,
-					displayName: ref.displayName,
-					kind: ref.kind,
-					parentId: ref.parentId,
-					status: ref.status,
-					hasSessionFile: !!ref.sessionFile,
-					createdAt: ref.createdAt,
-					lastActivity: ref.lastActivity,
-				}))
-		);
+		return AgentRegistry.global()
+			.list()
+			.filter(ref => this.#canShareAgent(ref))
+			.map(ref => ({
+				id: ref.id,
+				displayName: ref.displayName,
+				kind: ref.kind,
+				parentId: ref.parentId,
+				status: ref.status,
+				hasSessionFile: !!ref.sessionFile,
+				createdAt: ref.createdAt,
+				lastActivity: ref.lastActivity,
+			}));
 	}
 
 	#scheduleAgentsBroadcast(): void {
@@ -1510,7 +1524,7 @@ export class CollabHost {
 		const reply = (text: string, newSize: number, error?: string) =>
 			this.#send({ t: "transcript", reqId, text, newSize, error }, fromPeer);
 		const ref = AgentRegistry.global().get(agentId);
-		if (!ref?.sessionFile || ref.kind === "advisor") {
+		if (!ref?.sessionFile || !this.#canShareAgent(ref)) {
 			reply("", fromByte, "no transcript available");
 			return;
 		}
@@ -1563,6 +1577,6 @@ export class CollabHost {
 	}
 
 	#updateStatusSegment(): void {
-		this.#ctx.statusLine.setCollabStatus({ role: "host", participantCount: this.#peers.size + 1 });
+		this.#ctx.statusLine?.setCollabStatus({ role: "host", participantCount: this.#peers.size + 1 });
 	}
 }

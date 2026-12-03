@@ -47,6 +47,9 @@ Tandem-only commits (never upstream):
   Tandem's interactive extension of #15043 (see below). Not yet proposed
   upstream.
 
+- `feat(acp): host read-only Collab rooms` — ACP sessions publish a view link
+  when `collab.autoStart` is `view`; Tandem retains control of the session.
+
 ## Driving subagent sessions (Tandem extension of #15043)
 
 - Every `subagent_update` carries `_meta: { omp: { canPrompt, canCancel } }`,
