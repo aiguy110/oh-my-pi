@@ -61,6 +61,8 @@ import {
 } from "@oh-my-pi/pi-utils/acp";
 import { disableProvider, enableProvider } from "../../capability";
 import acpPlanNotApprovedPrompt from "../../prompts/system/acp-plan-not-approved.md" with { type: "text" };
+import { CollabController } from "../../collab/controller";
+import { cfgCollabAutoStart } from "../../collab/settings";
 import { formatModelStringWithRouting, resolveExactModelIdentity } from "../../config/model-resolver";
 import { Settings } from "../../config/settings";
 import {
@@ -455,6 +457,7 @@ type ManagedSessionRecord = {
 	readonly protocolSessionId: string;
 	session: AgentSession;
 	setToolUIContext: ((uiContext: ExtensionUIContext, hasUI: boolean) => void) | undefined;
+	collab: CollabController | undefined;
 	mcpManager: MCPManager | undefined;
 	// Ordered queue of MCP tool refreshes for this record. Rebuilt per
 	// `#configureMcpServers` call; drained on reconfigure so a stale in-flight
@@ -2395,6 +2398,14 @@ export class AcpAgent implements Agent {
 			await this.#configureExtensions(record);
 			await this.#configureMcpServers(record, mcpServers);
 			this.#sessions.set(record.protocolSessionId, record);
+			if (cfgCollabAutoStart.get(session.settings) === "view") {
+				record.collab = new CollabController(
+					{ session, sessionManager: session.sessionManager, settings: session.settings, subagentEventBus },
+					{ readOnly: true },
+				);
+				record.collab.startupComplete();
+				record.collab.autoStart();
+			}
 			return record;
 		} catch (error) {
 			await this.#disposeSessionRecord(record);
@@ -2433,6 +2444,7 @@ export class AcpAgent implements Agent {
 			lifetimeUpdatesReady: false,
 			pendingLifetimeNotifications: undefined,
 			subagents: undefined,
+			collab: undefined,
 		};
 	}
 
@@ -4072,13 +4084,12 @@ export class AcpAgent implements Agent {
 			this.#serialize(`session:${record.session.sessionId}`, async () => {
 				if (this.#sessions.get(sessionId) !== record) return;
 				this.#sessions.delete(sessionId);
-				await this.#cancelPromptForClose(record);
 				await this.#disposeSessionRecord(record);
 			}),
 		);
 	}
 
-	async #cancelPromptForClose(record: ManagedSessionRecord, reason: string = USER_INTERRUPT_LABEL): Promise<void> {
+	async #cancelPromptForClose(record: ManagedSessionRecord, reason: string): Promise<void> {
 		const promptTurn = record.promptTurn;
 		if (!isPromptTurnInFlight(promptTurn)) {
 			return;
@@ -4092,6 +4103,12 @@ export class AcpAgent implements Agent {
 	}
 
 	async #disposeSessionRecord(record: ManagedSessionRecord, reason?: postmortem.Reason): Promise<void> {
+		await Promise.all([
+			this.#cancelPromptForClose(record, cutsTurnOff(reason) ? INTERRUPTED_TURN_ERROR : USER_INTERRUPT_LABEL),
+			record.collab?.shutdown("ACP session closed").catch(error => {
+				logger.warn("Failed to stop ACP Collab host", { acpSessionId: record.protocolSessionId, error });
+			}),
+		]);
 		record.lifetimeUnsubscribe?.();
 		record.commandMetadataUnsubscribe?.();
 		record.pendingLifetimeNotifications = undefined;
@@ -4131,12 +4148,10 @@ export class AcpAgent implements Agent {
 		this.#disposePromise = (async () => {
 			const records = Array.from(this.#sessions.entries());
 			this.#sessions.clear();
-			const abortReason = cutsTurnOff(reason) ? INTERRUPTED_TURN_ERROR : USER_INTERRUPT_LABEL;
 			await Promise.all(
 				records.map(async ([sessionId, record]) => {
 					try {
 						record.closedError ??= RequestError.sessionNotFound(sessionId);
-						await this.#cancelPromptForClose(record, abortReason);
 						await this.#disposeSessionRecord(record, reason);
 					} catch (error) {
 						logger.warn("Failed to clean up ACP session", { acpSessionId: sessionId, error });

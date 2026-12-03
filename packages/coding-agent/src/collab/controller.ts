@@ -16,7 +16,7 @@ import { sanitizeDisplayLine } from "../extensibility/inventory/display-text";
 import type { InteractiveModeContext } from "../modes/types";
 import { TRUNCATE_LENGTHS } from "../utils/render-utils";
 import { truncateToWidth } from "../utils/text-width";
-import { CollabHost, CollabHostStoppedError, CollabRelayUnavailableError } from "./host";
+import { CollabHost, type CollabHostContext, CollabHostStoppedError, CollabRelayUnavailableError } from "./host";
 import type { CollabAccess } from "./registry";
 
 import { cfgCollabAutoStart, cfgCollabRelayUrl, cfgCollabWebUrl } from "./settings";
@@ -41,9 +41,12 @@ export interface CollabStartOptions {
 	relay?: string;
 }
 
+type CollabControllerContext = CollabHostContext & Partial<Pick<InteractiveModeContext, "collabGuest">>;
+
 export class CollabController {
 	readonly instanceId: string;
-	#ctx: InteractiveModeContext;
+	#ctx: CollabControllerContext;
+	readonly #readOnly: boolean;
 	#generation = 0;
 	#host: CollabHost | undefined;
 	/** Serializes stop/start sequences so a rotation never interleaves with another. */
@@ -65,9 +68,10 @@ export class CollabController {
 	#lastRelaunchCauseAt: number | undefined;
 	#relaunchTimer: Timer | undefined;
 
-	constructor(ctx: InteractiveModeContext) {
+	constructor(ctx: CollabControllerContext, options?: { readOnly: boolean }) {
 		this.#ctx = ctx;
-		// 64 random bits: unique per process on one machine, short enough for `omp collab link <id>` and socket paths.
+		this.#readOnly = options?.readOnly ?? false;
+		// Each controller (one per managed ACP session or interactive process) owns its registry identity.
 		this.instanceId = randomBytes(8).toString("hex");
 	}
 
@@ -83,7 +87,8 @@ export class CollabController {
 	}
 
 	get autoStartMode(): CollabAutoStart {
-		return cfgCollabAutoStart.get(this.#ctx.settings);
+		const mode = cfgCollabAutoStart.get(this.#ctx.settings);
+		return this.#readOnly && mode === "control" ? "off" : mode;
 	}
 
 	/**
@@ -256,6 +261,7 @@ export class CollabController {
 			instanceId: this.instanceId,
 			generation: ++this.#generation,
 			access,
+			readOnly: this.#readOnly,
 			guestActionsReady: () => this.#startupComplete && !this.#ctx.session.isSessionTransitioning,
 			onEnded: () => this.#onHostEnded(host),
 		});
@@ -266,6 +272,13 @@ export class CollabController {
 			// state after a fatal close. Finish that before installing new taps.
 			if (previous) await this.#stopHost(previous, "replaced");
 			await host.start(relayUrl, webUrl);
+			if (!host.ending) {
+				logger.debug("Collab room started", {
+					sessionId: host.sessionId,
+					instanceId: host.instanceId,
+					access: host.access,
+				});
+			}
 		} catch (err) {
 			if (this.#host === host) this.#host = undefined;
 			if (this.#ctx.collabHost === host) this.#ctx.collabHost = undefined;
@@ -297,9 +310,12 @@ export class CollabController {
 
 	#reportFailure(err: unknown): void {
 		if (this.#shutdown || err instanceof CollabHostStoppedError) return;
-		logger.warn("Collab auto-start failed", { error: String(err) });
+		logger.warn("Collab auto-start failed", {
+			sessionId: this.#ctx.sessionManager.getSessionId(),
+			error: String(err),
+		});
 		const message = sanitizeDisplayLine(err instanceof Error ? err.message : String(err));
-		this.#ctx.showStatus(truncateToWidth(`Collab auto-start failed: ${message}`, TRUNCATE_LENGTHS.LINE), {
+		this.#ctx.showStatus?.(truncateToWidth(`Collab auto-start failed: ${message}`, TRUNCATE_LENGTHS.LINE), {
 			dim: true,
 		});
 	}
