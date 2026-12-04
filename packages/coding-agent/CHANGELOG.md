@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- ACP clients that advertise `clientCapabilities.session.compaction` receive standard `compaction_update` session updates (in progress, then completed, failed or cancelled, with the summary) for automatic and manual compaction.
+
+### Fixed
+
+- ACP `_session/steering` is no longer refused during agent-initiated runs, such as background job results, that arrive while a `session/prompt` is still open.
+- A tool call that triggers compaction (for example `/compact` started by a tool) no longer disappears from the UI and ACP clients; its call and result are still shown.
+
 ## [19.4.2] - 2026-12-03
 
 ### Breaking Changes

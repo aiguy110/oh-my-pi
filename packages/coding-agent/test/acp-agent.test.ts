@@ -79,7 +79,12 @@ import {
 import { startLocalRelay } from "../../collab-web/scripts/local-relay";
 import type { ContextUsage } from "../src/modes/view-model/status-line/types";
 import { TOOL_NAME as DELAYED_MCP_TOOL_NAME } from "./fixtures/delayed-tool-mcp";
-import { createTestSession, disposeTestSessions, harnessDir } from "./helpers/t-agent-session-7";
+import {
+	createExtensionSession,
+	createTestSession,
+	disposeTestSessions,
+	harnessDir,
+} from "./helpers/t-agent-session-7";
 import { joinRawGuest, runDeferred } from "./helpers/tcodingagen21";
 
 import { cfgMcpStartupTimeoutMs } from "@oh-my-pi/pi-coding-agent/mcp/settings";
