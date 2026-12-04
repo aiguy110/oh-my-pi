@@ -573,6 +573,17 @@ async function readBoundedSource(absolutePath: string, signal?: AbortSignal): Pr
 	return Buffer.concat(chunks, totalBytes).toString("utf8");
 }
 
+/**
+ * Tandem agent references (`@agent:<host>/<agent>`) are values, not `@FILE`
+ * sources: binding them literally spares every agent a failed file read.
+ */
+const AGENT_REFERENCE = /^@agent:[A-Za-z0-9][A-Za-z0-9._-]*\//;
+
+/** Whether `argument` names an argument source: `-` (stdin) or `@FILE`. */
+function isArgumentSource(argument: string): boolean {
+	return argument === "-" || (argument.length > 1 && argument.startsWith("@") && !AGENT_REFERENCE.test(argument));
+}
+
 async function readArgumentSource(
 	argument: string,
 	options: ToolCliParseOptions,
@@ -583,7 +594,7 @@ async function readArgumentSource(
 		}
 		return { origin: "<stdin>", text: options.stdin };
 	}
-	if (!argument.startsWith("@") || argument.length === 1) return undefined;
+	if (!isArgumentSource(argument)) return undefined;
 	const rawPath = argument.slice(1);
 	try {
 		const readSource = options.readSource ?? readBoundedSource;
@@ -744,7 +755,7 @@ export async function parseToolArgs(
 			activeArrayLeaf = undefined;
 			continue;
 		}
-		if (argument === "-" || (argument.startsWith("@") && argument.length > 1)) {
+		if (isArgumentSource(argument)) {
 			activeArrayLeaf = undefined;
 			const source = await readArgumentSource(argument, options);
 			bindSource(leaves, output, overrides, source!.text, source!.origin);

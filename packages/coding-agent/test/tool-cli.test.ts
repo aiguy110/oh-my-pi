@@ -178,6 +178,21 @@ describe("parseToolArgs", () => {
 		}
 	});
 
+	it("binds @agent: references literally instead of reading them as @FILE", async () => {
+		const send = obj({ to: str, body: str }, ["to", "body"]);
+		const readSource = async () => {
+			throw new Error("agent reference must not be read as a file");
+		};
+		const ref = "@agent:bifrost/api-worker";
+		expect(await parse(send, [ref, "hi"], { readSource })).toEqual({ to: ref, body: "hi" });
+		expect(await parse(send, ["--to", ref, "--body", "hi"], { readSource })).toEqual({ to: ref, body: "hi" });
+		expect(await parse(send, [`--to=${ref}`, "hi"], { readSource })).toEqual({ to: ref, body: "hi" });
+		expect(await parse(send, ["@agent:x", "hi"], { readSource: async () => "file" })).toEqual({
+			to: "file",
+			body: "hi",
+		});
+	});
+
 	it("cancels an in-flight argument reader", async () => {
 		const started = Promise.withResolvers<void>();
 		const controller = new AbortController();
