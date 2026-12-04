@@ -186,3 +186,15 @@ commit. The `acp-agent.ts` import blocks (`Snowflake`, `AIError`,
 helper imports in `acp-agent.test.ts` were merged keeping both sides in the
 Collab-rooms commit. No carried PR is covered by upstream; #15043 is still
 open.
+
+19.4.3 conflicted in two carried commits. In #15043, upstream's
+`acp-agent.ts` bootstrap timer now catches a failed `#emitBootstrapUpdates`
+(the client may close right after `session/new`), so the commit keeps that
+`.catch` handler and adds `record.subagents?.start()` before it. In the
+subagent-prompting commit the `acp-agent.ts` import block merged both sides
+(`loadAllMCPConfigs` from upstream, `IrcBus` and `ircIncomingTemplate` from the
+fork). The scripted rebase also dropped two picks to transient partial-clone
+object fetches (`#14797` and later `avoid duplicating structured tool output`
+and the subagent-prompting commit); they were re-applied by hand and the
+history was reordered back to the original commit order. No carried PR is
+covered by upstream; #15043 is still open.
