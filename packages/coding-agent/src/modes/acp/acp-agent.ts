@@ -424,10 +424,15 @@ function steeringQueueFromMeta(meta: unknown): "steering" | "followUp" {
 	return "steering";
 }
 
-type AcpLifetimeNotification = {
+type CompactionUpdate = Extract<SessionUpdate, { sessionUpdate: "compaction_update" }>;
+
+type AcpExtNotification = {
 	method: "_omp/compaction/start" | "_omp/compaction/end" | "_omp/retry/start" | "_omp/retry/end";
 	params: Record<string, unknown>;
 };
+
+/** `compaction_update` for clients advertising `session.compaction`; `_omp/*` ext notifications otherwise. */
+type AcpLifetimeNotification = AcpExtNotification | { update: CompactionUpdate };
 
 type ManagedSessionRecord = {
 	/** Stable ACP handle, independent of the underlying durable session. */
@@ -472,6 +477,8 @@ type ManagedSessionRecord = {
 	commandMetadataUnsubscribe: (() => void) | undefined;
 	lifetimeUpdatesReady: boolean;
 	pendingLifetimeNotifications: AcpLifetimeNotification[] | undefined;
+	/** The compaction a `compaction_update` reported in progress; its end reuses the id. */
+	activeCompaction: { id: string; trigger: "auto" | "manual"; startedAt: number } | undefined;
 	closedError: RequestError | undefined;
 	promptEventHandlers: Set<Promise<void>>;
 	/** Tail of the per-record handler chain; events are handled in arrival order. */
@@ -2289,6 +2296,7 @@ export class AcpAgent implements Agent {
 			commandMetadataUnsubscribe: undefined,
 			lifetimeUpdatesReady: false,
 			pendingLifetimeNotifications: undefined,
+			activeCompaction: undefined,
 			subagents: undefined,
 			collab: undefined,
 		};
@@ -2297,7 +2305,15 @@ export class AcpAgent implements Agent {
 	#handleLifetimeEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
 		const sessionId = record.protocolSessionId;
 		let notification: AcpLifetimeNotification;
-		if (event.type === "auto_compaction_start") {
+		if (
+			this.#clientCapabilities?.session?.compaction != null &&
+			(event.type === "auto_compaction_start" ||
+				event.type === "auto_compaction_end" ||
+				event.type === "manual_compaction_start" ||
+				event.type === "manual_compaction_end")
+		) {
+			notification = { update: this.#compactionUpdate(record, event) };
+		} else if (event.type === "auto_compaction_start") {
 			notification = {
 				method: "_omp/compaction/start",
 				params: { sessionId, reason: event.reason, action: event.action },
@@ -2351,7 +2367,60 @@ export class AcpAgent implements Agent {
 		else (record.pendingLifetimeNotifications ??= []).push(notification);
 	}
 
+	/** Maps a compaction lifecycle event onto the `compaction_update` entity it opens or finishes. */
+	#compactionUpdate(
+		record: ManagedSessionRecord,
+		event: Extract<
+			AgentSessionEvent,
+			{ type: "auto_compaction_start" | "auto_compaction_end" | "manual_compaction_start" | "manual_compaction_end" }
+		>,
+	): CompactionUpdate {
+		const trigger = event.type.startsWith("auto_") ? "auto" : "manual";
+		if (event.type === "auto_compaction_start" || event.type === "manual_compaction_start") {
+			const active = { id: `cmp_${crypto.randomUUID()}`, trigger, startedAt: Date.now() } as const;
+			record.activeCompaction = active;
+			return { sessionUpdate: "compaction_update", compactionId: active.id, status: "in_progress" };
+		}
+		// An end without a reported start (none is emitted for some failures) still gets its own entity.
+		const active = record.activeCompaction;
+		record.activeCompaction = undefined;
+		const status = event.result
+			? "completed"
+			: event.aborted || event.skipped
+				? "cancelled"
+				: event.errorMessage
+					? "failed"
+					: "completed";
+		return {
+			sessionUpdate: "compaction_update",
+			compactionId: active?.id ?? `cmp_${crypto.randomUUID()}`,
+			status,
+			...(event.result ? { summary: [{ type: "text", text: event.result.summary }] } : {}),
+			...(status === "failed" ? { error: event.errorMessage } : {}),
+			_meta: {
+				contextCompaction: {
+					version: 1,
+					trigger,
+					preTokens: event.result?.tokensBefore,
+					postTokens: event.result ? record.session.getContextUsage()?.tokens : undefined,
+					durationMs: active ? Date.now() - active.startedAt : undefined,
+				},
+			},
+		};
+	}
+
 	#deliverLifetimeNotification(record: ManagedSessionRecord, notification: AcpLifetimeNotification): void {
+		if ("update" in notification) {
+			// Behind the prompt events already queued, so a tool call the compaction
+			// ended reaches the client before the compaction entity does.
+			const previous = record.promptEventChain ?? Promise.resolve();
+			const delivery = previous.then(() =>
+				this.#connection.sessionUpdate({ sessionId: record.protocolSessionId, update: notification.update }),
+			);
+			record.promptEventChain = delivery.catch(() => {});
+			this.#trackLifetimeDelivery(record, "compaction_update", delivery);
+			return;
+		}
 		this.#trackLifetimeDelivery(
 			record,
 			notification.method,
