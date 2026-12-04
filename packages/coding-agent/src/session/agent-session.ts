@@ -1427,6 +1427,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#agentDisconnectGeneration = 0;
 	/** Agent message count when {@link #disconnectFromAgent} unsubscribed; messages past it reached no persisting handler. */
 	#disconnectedMessageCount?: number;
+	/** Listener-only tool lifecycle forwarding a compaction installs while disconnected (see {@link #disconnectFromAgent}). */
+	#unsubscribeToolEventForwarding?: () => void;
+	/** Keeps forwarded tool events in arrival order. */
+	#forwardedToolEvents: Promise<void> = Promise.resolve();
 	#cancelExitRecorder?: () => void;
 	#cancelFatalRecoveryHint?: () => void;
 	#exitRecorded = false;
@@ -3876,7 +3880,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			scheduleCompactionContinuation: options => this.#scheduleCompactionContinuation(options),
 			persistTurnMessagesForMidRunCompaction: context => this.#persistTurnMessagesForMidRunCompaction(context),
 			findLastAssistantMessage: () => this.#findLastAssistantMessage(),
-			disconnectFromAgent: () => this.#disconnectFromAgent(),
+			disconnectFromAgent: options => this.#disconnectFromAgent(options),
 			reconnectToAgent: () => this.#reconnectToAgent(),
 			drainStrandedQueuedMessages: () => this.#drainStrandedQueuedMessages(),
 			buildDisplaySessionContext: model => this.buildDisplaySessionContext(model),
@@ -8545,13 +8549,25 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * Temporarily disconnect from agent events.
 	 * User listeners are preserved and will receive events again after resubscribe().
 	 * Used internally during operations that need to pause event processing.
+	 *
+	 * `forwardToolEvents` is for transitions that stay on this session (compaction):
+	 * the agent delivers its loop's events asynchronously, so a tool that starts the
+	 * transition from inside `execute` has its own `tool_execution_start` still queued
+	 * when the handler unsubscribes. Forwarding the tool lifecycle to listeners
+	 * (without the persisting handler) keeps the call and the result the abort gives
+	 * it visible to UIs and protocol clients.
 	 */
-	#disconnectFromAgent(): number {
+	#disconnectFromAgent(options?: { forwardToolEvents?: boolean }): number {
 		const generation = ++this.#agentDisconnectGeneration;
+		this.#unsubscribeToolEventForwarding?.();
+		this.#unsubscribeToolEventForwarding = undefined;
 		if (this.#unsubscribeAgent) {
 			this.#unsubscribeAgent();
 			this.#unsubscribeAgent = undefined;
 			this.#disconnectedMessageCount = this.agent.state.messages.length;
+			if (options?.forwardToolEvents) {
+				this.#unsubscribeToolEventForwarding = this.agent.subscribe(this.#forwardToolEvent);
+			}
 		}
 		if (this.#unsubscribeQueueChange) {
 			this.#unsubscribeQueueChange();
@@ -8559,6 +8575,25 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 		return generation;
 	}
+
+	#forwardToolEvent = (event: AgentEvent): void => {
+		if (
+			event.type !== "tool_execution_start" &&
+			event.type !== "tool_execution_update" &&
+			event.type !== "tool_execution_end"
+		) {
+			return;
+		}
+		// Handlers that were already running at the disconnect (the assistant
+		// message_end announcing this call) emit first.
+		const earlier = [...this.#inFlightEventHandlers];
+		this.#forwardedToolEvents = this.#forwardedToolEvents
+			.then(() => Promise.allSettled(earlier))
+			.then(() => this.#emitSessionEvent(event, { detachExtensions: true }))
+			.catch(error => {
+				logger.warn("Forwarding tool event while disconnected failed", { type: event.type, error: String(error) });
+			});
+	};
 
 	/**
 	 * Reconnect to agent events after _disconnectFromAgent().
@@ -8568,6 +8603,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (this.#isDisposed) return;
 		if (disconnectGeneration !== undefined && disconnectGeneration !== this.#agentDisconnectGeneration) return;
 		if (this.#unsubscribeAgent) return; // Already connected
+		this.#unsubscribeToolEventForwarding?.();
+		this.#unsubscribeToolEventForwarding = undefined;
 		this.#disconnectedMessageCount = undefined;
 		this.#unsubscribeAgent = this.agent.subscribe(this.#handleAgentEvent);
 		this.#unsubscribeQueueChange = this.agent.onQueueChange(() => this.#handleAgentQueueChange());
@@ -13103,19 +13140,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// client side (the ACP promptTurn has already settled and
 		// unsubscribed) — refuse instead so the caller keeps its content.
 		if (this.#abortInProgress) return false;
-		// A client-owned prompt must own the run: `#clientPromptInFlightCount`
-		// is raised by `#prompt` (the session.prompt — ACP session/prompt —
-		// path) synchronously at submission, before any dispatch
-		// preprocessing (commands, normalization), and
-		// held across setup and the live run. Autonomous in-flight brackets
-		// (IRC wakes, idle yield injections, scheduler continuations,
-		// agent-initiated turns, auto-continues, queued-hidden drains) raise
-		// the general `#promptInFlightCount` but never this one: their output
-		// has no client forwarder (`#handlePromptEvent` drops events with no
+		// A client-owned run is required: `#clientOwnsRun()` holds while a
+		// session.prompt (ACP session/prompt) is in flight — raised by `#prompt`
+		// synchronously at submission, before any dispatch preprocessing, and
+		// held across setup and the live run — or while the ACP client keeps a
+		// session/prompt open over agent-initiated runs (async job deliveries
+		// after agent_end), which its bridge reports as
+		// `deferAgentInitiatedTurns === false`: those runs are forwarded to the
+		// client under the open prompt, so a steer into them is visible.
+		// Other autonomous brackets (IRC wakes, idle yield injections,
+		// scheduler continuations, auto-continues, queued-hidden drains) have
+		// no client forwarder (`#handlePromptEvent` drops events with no
 		// promptTurn), so a steer admitted into one would answer invisibly
 		// and be reported `injected`. Refuse instead — the host keeps its
 		// content and resubmits through session/prompt.
-		if (this.#clientPromptInFlightCount === 0) return false;
+		if (!this.#clientOwnsRun()) return false;
 		if (text.startsWith("/")) {
 			this.#throwIfExtensionCommand(text);
 		}
@@ -13461,6 +13500,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/**
+	 * Whether the live (or dispatching) run belongs to a client that forwards
+	 * its events: a client prompt is in flight, or the ACP bridge holds a
+	 * session/prompt open across agent-initiated runs.
+	 */
+	#clientOwnsRun(): boolean {
+		return this.#clientPromptInFlightCount > 0 || this.#clientBridge?.deferAgentInitiatedTurns === false;
+	}
+
+	/**
 	 * Resolvers parked on reserved-but-dispatching client prompts going live
 	 * (or settling without streaming): `joinActiveTurn` parks a mid-dispatch
 	 * steer here instead of refusing it, so the steer injects at the owning
@@ -13494,9 +13542,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		else await gate.promise;
 	}
 
-	/** A client prompt's run claimed the agent and is still streaming. */
+	/**
+	 * The streaming run belongs to the client: a client prompt's run claimed
+	 * the agent, or an agent-initiated run is forwarded under an open prompt.
+	 */
 	#clientRunIsLive(): boolean {
-		return this.#clientRunClaimed && this.agent.state.isStreaming;
+		if (!this.agent.state.isStreaming) return false;
+		if (this.#clientRunClaimed) return true;
+		// No client prompt is dispatching, but the ACP bridge holds the
+		// client's session/prompt open over agent-initiated runs and forwards
+		// their events under it, so a steer into one is visible.
+		return this.#clientPromptInFlightCount === 0 && this.#clientBridge?.deferAgentInitiatedTurns === false;
 	}
 
 	/** Resolve every parked dispatch-live waiter (streaming rose, or drained). */
@@ -15447,6 +15503,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.agent.abort(options?.reason, { detachTools: options?.detachTools });
 			await Promise.all([postPromptDrain, computerControlRevocation]);
 			await this.agent.waitForIdle();
+			// A compaction's tool lifecycle forwarding reaches listeners before the abort returns.
+			await this.#forwardedToolEvents;
 			this.#persistToolResultsEndedWhileDisconnected();
 			// agent_end maintenance can enqueue a retry after the first cancellation.
 			// Keep the abort barrier up until those handlers settle, then cancel

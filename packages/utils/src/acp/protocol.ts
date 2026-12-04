@@ -143,12 +143,18 @@ export interface FileSystemCapabilities {
 	readTextFile?: boolean;
 	writeTextFile?: boolean;
 }
+/** Session capabilities advertised by an ACP client. */
+export interface ClientSessionCapabilities extends Meta {
+	/** Non-null means the client understands `compaction_update` (RFD "Session Compaction"). */
+	compaction?: Meta | null;
+}
 /** Capabilities advertised by an ACP client. */
 export interface ClientCapabilities {
 	fs?: FileSystemCapabilities;
 	terminal?: boolean;
 	auth?: { terminal?: boolean };
 	elicitation?: { form?: Record<string, unknown>; url?: Record<string, unknown> };
+	session?: ClientSessionCapabilities | null;
 	/**
 	 * **UNSTABLE** (RFD "Subagent Sessions"). Non-null means the client
 	 * understands `subagent_update` and session-directed message updates.
@@ -373,7 +379,17 @@ export type SessionUpdate =
 			senderSessionId?: SessionId | null;
 			recipientSessionId?: SessionId | null;
 			content?: ContentBlock[] | null;
+	  } & Meta)
+	| ({
+			/** Creates or patches the context compaction identified by `compactionId`. */
+			sessionUpdate: "compaction_update";
+			compactionId: string;
+			status: CompactionStatus;
+			summary?: ContentBlock[] | null;
+			error?: string | null;
 	  } & Meta);
+/** Lifecycle of a context compaction; `_`-prefixed values are implementation extensions. */
+export type CompactionStatus = "in_progress" | "completed" | "failed" | "cancelled";
 /** Notification containing a session update. */
 export interface SessionNotification extends Meta {
 	sessionId: SessionId;
