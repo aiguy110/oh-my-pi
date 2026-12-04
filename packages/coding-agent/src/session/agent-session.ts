@@ -11586,10 +11586,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// not-admitted so the caller (the ACP bridge) keeps its content for the
 		// host; the enqueue below is synchronous, so nothing interleaves
 		// between this check and the message landing on the queue.
-		if (
-			options?.requireActiveRun &&
-			(this.#abortInProgress || !this.isStreaming || this.#clientPromptInFlightCount === 0)
-		) {
+		if (options?.requireActiveRun && (this.#abortInProgress || !this.isStreaming || !this.#clientOwnsRun())) {
 			return false;
 		}
 		if (mode === "aside") {

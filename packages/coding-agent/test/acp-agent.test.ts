@@ -1744,6 +1744,205 @@ describe("ACP agent", () => {
 		);
 	});
 
+	describe("agent-initiated runs and compaction over the ACP transport", () => {
+		afterEach(async () => {
+			vi.restoreAllMocks();
+			await disposeTestSessions();
+		});
+
+		/** Connects a client to `session` over the real ndjson transport; `close` tears both ends down. */
+		async function connect(session: AgentSession, cwd: string, clientCapabilities: ClientCapabilities = {}) {
+			const updates: SessionUpdate[] = [];
+			const compactionEnded = Promise.withResolvers<void>();
+			// The bootstrap burst ends with session_info_update after available_commands_update.
+			const bootstrapped = Promise.withResolvers<void>();
+			const clientToAgent = new TransformStream<Uint8Array>();
+			const agentToClient = new TransformStream<Uint8Array>();
+			const client = new ClientSideConnection(
+				() => ({
+					requestPermission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }),
+					sessionUpdate: async ({ update }) => {
+						updates.push(update);
+						if (
+							update.sessionUpdate === "session_info_update" &&
+							updates.some(earlier => earlier.sessionUpdate === "available_commands_update")
+						) {
+							bootstrapped.resolve();
+						}
+						if (update.sessionUpdate === "compaction_update" && update.status !== "in_progress") {
+							compactionEnded.resolve();
+						}
+					},
+				}),
+				ndJsonStream(clientToAgent.writable, agentToClient.readable),
+			);
+			let agent!: AcpAgent;
+			const server = createAcpConnection(
+				ndJsonStream(agentToClient.writable, clientToAgent.readable),
+				async () => session,
+				undefined,
+				created => {
+					agent = created;
+				},
+			);
+			await client.initialize({ protocolVersion: 1, clientCapabilities });
+			const { sessionId } = await client.newSession({ cwd, mcpServers: [] });
+			// Lets the guarded bootstrap writes finish before a fast test closes the transport under them.
+			await bootstrapped.promise;
+			const close = async () => {
+				await client.closeSession({ sessionId });
+				await clientToAgent.writable.close();
+				await server.closed;
+				await agentToClient.writable.close();
+				await client.closed;
+			};
+			return { client, agent, sessionId, updates, compactionEnded: compactionEnded.promise, close };
+		}
+
+		it("injects a steer into an agent-initiated run the open prompt forwards, and refuses one after it settles", async () => {
+			const cwd = harnessDir().path();
+			const jobTurn = Promise.withResolvers<void>();
+			const releaseJobTurn = Promise.withResolvers<void>();
+			const { session, mock } = createTestSession({
+				responses: [
+					{ content: ["First answer."] },
+					async () => {
+						jobTurn.resolve();
+						await releaseJobTurn.promise;
+						return { content: ["Job handled."] };
+					},
+					{ content: ["Steered answer."] },
+				],
+				sessionManager: SessionManager.inMemory(cwd),
+			});
+			// An async job delivery after agent_end starts an agent-initiated run while session/prompt stays open.
+			let drains = 0;
+			vi.spyOn(session, "drainAsyncJobDeliveriesForAcp").mockImplementation(async () => {
+				if (drains++ > 0) return false;
+				void session.sendCustomMessage("job finished", { deliverAs: "nextTurn", triggerTurn: true });
+				await jobTurn.promise;
+				return true;
+			});
+			const { client, agent, sessionId, updates, close } = await connect(session, cwd);
+			try {
+				const prompt = client.prompt({ sessionId, prompt: [{ type: "text", text: "Start the job." }] });
+				await jobTurn.promise;
+				const steer = { sessionId, prompt: [{ type: "text", text: "also check the logs" }] };
+				expect(await agent.extMethod("_session/steering", steer)).toEqual({
+					outcome: "injected",
+					queue: "steering",
+				});
+				releaseJobTurn.resolve();
+				expect((await prompt).stopReason).toBe("end_turn");
+				expect(mock.calls).toHaveLength(3);
+				const chunks = updates.flatMap(update =>
+					update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+						? [update.content.text]
+						: [],
+				);
+				expect(chunks.at(-1)).toBe("Steered answer.");
+				expect(await agent.extMethod("_session/steering", steer)).toEqual({
+					outcome: "promptRequired",
+					queue: "steering",
+				});
+			} finally {
+				await close();
+			}
+		});
+
+		/** A session with compactable history whose `compactor` tool starts `/compact` from inside its turn. */
+		async function compactingSession(cwd: string) {
+			const sessionManager = SessionManager.inMemory(cwd);
+			sessionManager.appendMessage({ role: "user", content: "first turn", timestamp: Date.now() });
+			sessionManager.appendMessage(makeAssistantMessage("previous answer ".repeat(200)));
+			const compacting = Promise.withResolvers<AgentSession>();
+			const compactor: AgentTool = {
+				name: "compactor",
+				label: "Compactor",
+				description: "Compact the context",
+				parameters: type({}),
+				execute: async () => {
+					void (await compacting.promise).compact();
+					return { content: [{ type: "text", text: "Compaction requested." }], details: undefined };
+				},
+			};
+			const created = await createExtensionSession(
+				pi => {
+					pi.on("session_before_compact", async event => ({
+						compaction: {
+							summary: "compacted summary",
+							shortSummary: undefined,
+							firstKeptEntryId: event.preparation.firstKeptEntryId,
+							tokensBefore: event.preparation.tokensBefore,
+							details: {},
+						},
+					}));
+				},
+				{
+					responses: [
+						{ content: [{ type: "toolCall", id: "toolu_compact", name: "compactor", arguments: {} }] },
+						{ content: ["Final answer."] },
+					],
+					sessionManager,
+					settings: { "compaction.keepRecentTokens": 1, "compaction.autoContinue": false },
+					tools: [compactor],
+					config: { toolRegistry: new Map([[compactor.name, compactor]]) },
+				},
+			);
+			compacting.resolve(created.session);
+			return created.session;
+		}
+
+		it("delivers the tool call a compaction interrupts before the compaction_update lifecycle", async () => {
+			const cwd = harnessDir().path();
+			const session = await compactingSession(cwd);
+			const { client, sessionId, updates, compactionEnded, close } = await connect(session, cwd, {
+				session: { compaction: {} },
+			});
+			try {
+				await client.prompt({ sessionId, prompt: [{ type: "text", text: "Compact now." }] });
+				await compactionEnded;
+				const sequence = updates.flatMap(update => {
+					if (update.sessionUpdate === "compaction_update") return [`compaction:${update.status}`];
+					if ("toolCallId" in update && update.toolCallId === "toolu_compact") {
+						return [update.sessionUpdate === "tool_call" ? "tool_call" : `tool:${update.status}`];
+					}
+					return [];
+				});
+				expect(sequence).toEqual(["tool_call", "tool:completed", "compaction:in_progress", "compaction:completed"]);
+				const compactions = updates.filter(
+					(update): update is UpdateOf<"compaction_update"> => update.sessionUpdate === "compaction_update",
+				);
+				expect(compactions[1]).toMatchObject({
+					compactionId: compactions[0]!.compactionId,
+					summary: [{ type: "text", text: "compacted summary" }],
+					_meta: { contextCompaction: { version: 1, trigger: "manual" } },
+				});
+			} finally {
+				await close();
+			}
+		});
+
+		it("sends no compaction_update to clients that do not advertise session.compaction", async () => {
+			const cwd = harnessDir().path();
+			const session = await compactingSession(cwd);
+			const ended = Promise.withResolvers<void>();
+			session.subscribe(event => {
+				if (event.type === "manual_compaction_end") ended.resolve();
+			});
+			const { client, sessionId, updates, close } = await connect(session, cwd);
+			try {
+				await client.prompt({ sessionId, prompt: [{ type: "text", text: "Compact now." }] });
+				await ended.promise;
+				await session.waitForIdle();
+				expect(toolUpdates(updates, "toolu_compact").at(-1)?.status).toBe("completed");
+				expect(updates.some(update => update.sessionUpdate === "compaction_update")).toBe(false);
+			} finally {
+				await close();
+			}
+		});
+	});
+
 	it("replays assistant tool calls and matching results without duplicating the start", async () => {
 		const { updates } = await replay([
 			userMessage("run tests"),
