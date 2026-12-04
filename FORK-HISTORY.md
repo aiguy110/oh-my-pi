@@ -170,3 +170,19 @@ carried PR; #15043 is still open.
 On 2026-12-02 the branch history was squashed to one commit per carried PR
 plus the Tandem-only commits (the tree was unchanged), and rebases became
 scripted (`scripts/tandem-rebase.ts`, `.github/workflows/tandem-rebase.yml`).
+
+19.4.2 conflicted in three carried commits. Upstream's `acp-agent.ts` now
+resolves a turn's outcome through `#resolvePromptOutcome` (refusal versus
+`RequestError.internalError`) instead of `#resolveStopReason`, so the
+async-follow-up commit's `#finishPromptAfterIdle` ends with that outcome
+handling, and #15043 keeps upstream's `#resolvePromptOutcome` body (its
+`acpStopReasonForAssistant` helper now serves only the subagent streams in
+`acp-subagents.ts`, where `acp-agent.ts` no longer imports it). Upstream
+replaced the ACP SDK's `RequestError` with its own in `@oh-my-pi/pi-utils/acp`,
+which has no `invalidRequest`; `AcpSubagentStreams#reviveChild` now builds the
+same `-32600` error with `new RequestError(...)`, folded into the #15043
+commit. The `acp-agent.ts` import blocks (`Snowflake`, `AIError`,
+`acpPlanNotApprovedPrompt`, `CollabController`, collab settings) and the test
+helper imports in `acp-agent.test.ts` were merged keeping both sides in the
+Collab-rooms commit. No carried PR is covered by upstream; #15043 is still
+open.
