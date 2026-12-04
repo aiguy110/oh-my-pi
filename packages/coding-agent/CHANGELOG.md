@@ -142,6 +142,14 @@
 - Tool approvals answered in an ACP client are now saved in the session file like terminal approvals, so `omp stats` and session observers can see them and tell when a session is waiting on the client's permission dialog
 - Pasting a file name or readable slug such as `PrayStation_POEM_6_DOME_v2.mp4` no longer triggers "Secret detected (High-entropy token)" ([#21586](https://github.com/can1357/oh-my-pi/issues/21586))
 - A project's `AGENTS.md` or `CLAUDE.md` now loads when the repository root (or the working directory, outside a repository) has a name starting with `.`, such as a dotfiles repository cloned to `~/.dotfiles` ([#21590](https://github.com/can1357/oh-my-pi/issues/21590))
+### Added
+
+- ACP clients that advertise `clientCapabilities.session.compaction` receive standard `compaction_update` session updates (in progress, then completed, failed or cancelled, with the summary) for automatic and manual compaction.
+
+### Fixed
+
+- ACP `_session/steering` is no longer refused during agent-initiated runs, such as background job results, that arrive while a `session/prompt` is still open.
+- A tool call that triggers compaction (for example `/compact` started by a tool) no longer disappears from the UI and ACP clients; its call and result are still shown.
 
 ## [19.4.2] - 2026-12-03
 

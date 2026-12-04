@@ -575,7 +575,8 @@ export interface SessionMaintenanceHost {
 	}): boolean;
 	persistTurnMessagesForMidRunCompaction(context: AgentTurnEndContext | undefined): Promise<boolean>;
 	findLastAssistantMessage(): AssistantMessage | undefined;
-	disconnectFromAgent(): void;
+	/** Stop session handlers from receiving agent events; `forwardToolEvents` keeps tool lifecycle events reaching listeners. */
+	disconnectFromAgent(options?: { forwardToolEvents?: boolean }): void;
 	reconnectToAgent(): void;
 	drainStrandedQueuedMessages(): void;
 	/** The stored context as `model` reads it (the active model when omitted). */
@@ -1481,7 +1482,7 @@ export class SessionMaintenance {
 				// reaches the agent). The abort bump drops that prompt, so resuming on
 				// its behalf would nudge the model on the previous transcript instead.
 				const interruptedActiveTurn = this.#host.agent.state.isStreaming;
-				this.#host.disconnectFromAgent();
+				this.#host.disconnectFromAgent({ forwardToolEvents: true });
 				await this.#host.abort({ goalReason: "internal", preserveCompaction: true });
 				resumeInterruptedTurn =
 					(interruptedActiveTurn || inheritedResume) &&
