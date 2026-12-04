@@ -4,8 +4,8 @@ Tandem installs `@oh-my-pi/pi-coding-agent` (ACP agent id `omp`) from this
 branch (`tandem` on https://github.com/aiguy110/oh-my-pi) to carry upstream ACP
 PRs that are not merged yet.
 
-- Baseline: `upstream` at `4d358eb90b` (the 19.4.1 release commit, tag
-  `v19.4.1`), so the published 19.4.1 natives addon matches the tree.
+- Baseline: `upstream` at `fc690c544c` (the 19.4.2 release commit, tag
+  `v19.4.2`), so the published 19.4.1 natives addon matches the tree.
 - Package name is unchanged (`@oh-my-pi/pi-coding-agent`); the entry point is
   `packages/coding-agent/src/cli.ts`.
 
