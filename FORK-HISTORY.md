@@ -198,3 +198,11 @@ object fetches (`#14797` and later `avoid duplicating structured tool output`
 and the subagent-prompting commit); they were re-applied by hand and the
 history was reordered back to the original commit order. No carried PR is
 covered by upstream; #15043 is still open.
+
+19.4.4 conflicted only in the #15043 commit, in `agent-session.ts`. Upstream
+added a guard at the top of `#startTurnObservation` (return `undefined` while
+`#continuationOwners > 0`, so a task executor's monitor is not doubled by a
+second observer); the fork had given the same method a `context?:
+TurnObservationContext` parameter that it passes to `#ircWakeTurnObserver`.
+Resolved by keeping upstream's guard and the fork's new signature. No carried
+PR is covered by upstream's 19.4.2-19.4.4 changes; #15043 is still open.

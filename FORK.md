@@ -4,8 +4,8 @@ Tandem installs `@oh-my-pi/pi-coding-agent` (ACP agent id `omp`) from this
 branch (`tandem` on https://github.com/aiguy110/oh-my-pi) to carry upstream ACP
 PRs that are not merged yet.
 
-- Baseline: `upstream` at `fc690c544c` (the 19.4.2 release commit, tag
-  `v19.4.2`), so the published 19.4.1 natives addon matches the tree.
+- Baseline: `upstream` at `a9fcb2a51b` (the 19.4.4 release commit, tag
+  `v19.4.4`), so the published 19.4.1 natives addon matches the tree.
 - Package name is unchanged (`@oh-my-pi/pi-coding-agent`); the entry point is
   `packages/coding-agent/src/cli.ts`.
 
@@ -41,7 +41,8 @@ Tandem-only commits (never upstream):
 
 - `ci(tandem): automate fork rebases`: `scripts/tandem-rebase.ts`,
   `scripts/tandem-known-failures.txt`, `.github/workflows/tandem-rebase.yml`
-  and `.github/tandem-rebase-agent.md` (see Rebasing below).
+  and `.github/tandem-rebase-agent.md` (see Rebasing below), plus the
+  `Tandem fork` section of `AGENTS.md` (see Local checkouts below).
 
 - `feat(acp): let clients prompt, cancel and hand off subagent sessions` —
   Tandem's interactive extension of #15043 (see below). Not yet proposed
@@ -131,11 +132,33 @@ describing what upstream changed and how it was resolved, commit it, then run
 `.github/workflows/tandem-rebase.yml` runs the same script every six hours
 (and on demand). When it stops, an AI agent gets the prompt
 `.github/tandem-rebase-agent.md` and one attempt to finish the job before
-`--resume`. Setup (secrets and variables) is documented at the top of the
-workflow.
+`--resume`. If that fails too, the run pushes its work to
+`tandem-wip/v<ver>`; the next run verifies that branch instead of rebasing
+again (unless `tandem` gained commits since) and deletes it once the rebase
+is pushed. Focused tests run with a 15 s per-test timeout, and a failing file
+runs once more; a test that passes then is logged as flaky. Setup (secrets and
+variables) is documented at the top of the workflow.
 
 18.15.0 and later require Bun >= 1.4.4 at startup (`cli.ts`); run the tests and
 the ACP server with Tandem's Bun (`~/.tandem/bun/bun`), not an older system Bun.
+
+## Local checkouts
+
+Every rebase force-pushes `origin/tandem`, so a local `tandem` branch goes
+stale and never fast-forwards. Tandem creates agent worktrees from the main
+checkout's `HEAD`, so a stale local `tandem` puts new work on an old baseline.
+Keep it equal to `origin/tandem`:
+
+    git fetch origin
+    git log --format=%s origin/tandem..tandem   # local-only commits, if any
+    git checkout tandem && git reset --hard origin/tandem
+
+Reset only when every subject the `git log` prints is already on
+`origin/tandem` (a rebase rewrites shas, so compare subjects or squash
+bodies); otherwise land those commits on `origin/tandem` first. When `tandem`
+is checked out in another worktree, run the reset there. Before starting work
+in a worktree, check `git merge-base --is-ancestor origin/tandem HEAD`; if it
+fails, rebase the work onto `origin/tandem` and update the local branch.
 
 ## Retiring the fork
 
