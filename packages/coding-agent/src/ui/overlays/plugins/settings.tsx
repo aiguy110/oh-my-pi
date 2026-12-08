@@ -783,6 +783,8 @@ export function createPluginSettings(
 
 	const key = (key: KeyEvent): boolean => {
 		if (key.kind === "release") return false;
+		// ←/→ move an open text field's cursor; everywhere else they are the settings window's (page tabs).
+		if ((key.id === "left" || key.id === "right") && detailOf()?.editor?.kind !== "input") return false;
 		const current = view();
 		const id = listKeyId(key);
 		if (current.kind === "loading") {

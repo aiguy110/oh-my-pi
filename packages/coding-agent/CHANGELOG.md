@@ -383,6 +383,7 @@
 ### Fixed
 
 - ACP `_session/steering` now resumes a run paused on a background job or child agent while its `session/prompt` is still open, instead of refusing with `promptRequired`.
+- In `/settings` → Plugins, ← and → now move the cursor in a plugin's text setting instead of switching tabs.
 
 ## [19.4.8] - 2026-12-07
 

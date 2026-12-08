@@ -953,9 +953,9 @@ export function SettingsWindow(props: {
 				stepTab(-1);
 				return true;
 			}
-			if (key.id === "left" || key.id === "right") return false;
 			const page = pluginsPage();
 			if (page) return page.key(key);
+			if (key.id === "left" || key.id === "right") return false;
 			if (nav === "escape") callbacks.onCancel();
 			return true;
 		}
