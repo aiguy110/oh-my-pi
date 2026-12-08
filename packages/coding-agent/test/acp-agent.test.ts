@@ -34,6 +34,7 @@ import {
 	AcpAgent,
 	createAcpExtensionUiContext,
 } from "@oh-my-pi/pi-coding-agent/modes/acp/acp-agent";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { createAcpConnection } from "@oh-my-pi/pi-coding-agent/modes/acp/acp-mode";
 import type { PlanModeState } from "@oh-my-pi/pi-coding-agent/plan-mode/state";
 import { sumSubagentTreeCost } from "@oh-my-pi/pi-coding-agent/modes/agent-hub-runtime";
@@ -2068,7 +2069,12 @@ describe("ACP agent", () => {
 		});
 
 		/** Connects a client to `session` over the real ndjson transport; `close` tears both ends down. */
-		async function connect(session: AgentSession, cwd: string, clientCapabilities: ClientCapabilities = {}) {
+		async function connect(
+			session: AgentSession,
+			cwd: string,
+			clientCapabilities: ClientCapabilities = {},
+			onUpdate?: (update: SessionUpdate) => void,
+		) {
 			const updates: SessionUpdate[] = [];
 			const compactionEnded = Promise.withResolvers<void>();
 			// The bootstrap burst ends with session_info_update after available_commands_update.
@@ -2080,6 +2086,7 @@ describe("ACP agent", () => {
 					requestPermission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }),
 					sessionUpdate: async ({ update }) => {
 						updates.push(update);
+						onUpdate?.(update);
 						if (
 							update.sessionUpdate === "session_info_update" &&
 							updates.some(earlier => earlier.sessionUpdate === "available_commands_update")
@@ -2163,6 +2170,68 @@ describe("ACP agent", () => {
 					queue: "steering",
 				});
 			} finally {
+				await close();
+			}
+		});
+
+		it("resumes a run paused on a background job with a steer, under the still-open prompt", async () => {
+			const cwd = harnessDir().path();
+			const jobs = new AsyncJobManager({});
+			const { session, mock } = createTestSession({
+				responses: [
+					{ content: ["Download started."] },
+					{ content: ["ETA is ten minutes."] },
+					{ content: ["Done."] },
+				],
+				sessionManager: SessionManager.inMemory(cwd),
+				config: { agentId: "Main", asyncJobManager: jobs },
+			});
+			const paused = Promise.withResolvers<void>();
+			session.subscribe(event => {
+				if (event.type === "agent_pause" && event.awaiting) paused.resolve();
+			});
+			const steeredAnswer = Promise.withResolvers<void>();
+			const job = Promise.withResolvers<string>();
+			const { client, agent, sessionId, updates, close } = await connect(session, cwd, {}, update => {
+				if (
+					update.sessionUpdate === "agent_message_chunk" &&
+					update.content.type === "text" &&
+					update.content.text === "ETA is ten minutes."
+				) {
+					steeredAnswer.resolve();
+				}
+			});
+			try {
+				let settled = false;
+				const prompt = client.prompt({ sessionId, prompt: [{ type: "text", text: "Download the model." }] });
+				void prompt.finally(() => {
+					settled = true;
+				});
+				// A background job outlives the first answer: the run pauses and session/prompt stays open.
+				jobs.register("bash", "download", () => job.promise, { ownerId: "Main" });
+				await paused.promise;
+				expect(settled).toBe(false);
+
+				const steer = { sessionId, prompt: [{ type: "text", text: "what's the ETA?" }] };
+				expect(await agent.extMethod("_session/steering", steer)).toEqual({
+					outcome: "injected",
+					queue: "steering",
+				});
+				// The steered answer streams under the prompt, which the still-running job keeps open.
+				await steeredAnswer.promise;
+				expect(settled).toBe(false);
+				expect(mock.calls).toHaveLength(2);
+
+				job.resolve("downloaded");
+				expect((await prompt).stopReason).toBe("end_turn");
+				const chunks = updates.flatMap(update =>
+					update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+						? [update.content.text]
+						: [],
+				);
+				expect(chunks.at(-1)).toBe("Done.");
+			} finally {
+				job.resolve("downloaded");
 				await close();
 			}
 		});

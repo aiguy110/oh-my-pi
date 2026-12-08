@@ -1916,6 +1916,9 @@ export class AcpAgent implements Agent {
 	 *   dispatching) owns delivery — its agent loop polls the queue at
 	 *   tool-batch and model-call boundaries — and the outcome is
 	 *   `injected`;
+	 * - a run paused on outside work (a background job, a child agent)
+	 *   while this prompt stays open resumes with the steer under that
+	 *   prompt, also `injected`;
 	 * - a run that settles while the steer is being admitted (image
 	 *   preprocessing awaits real time) classifies as not-admitted, the
 	 *   message never reaches the queue, and no autonomous continuation can

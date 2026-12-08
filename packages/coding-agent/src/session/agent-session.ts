@@ -12027,8 +12027,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// busy by interrupting the very turn the steer targeted. Hold it
 		// until the owning prompt goes live, then admit: the steer injects
 		// at the first batch boundary of the run it was meant for, and the
-		// ACP bridge answers `injected`.
-		if (!this.agent.state.isStreaming) {
+		// ACP bridge answers `injected`. A run paused on outside work (a
+		// background job, a child agent) under the client's still-open
+		// prompt has nothing to go live: the steer resumes it instead.
+		if (!this.agent.state.isStreaming && !this.#clientHeldPausedRun()) {
 			for (;;) {
 				await this.#waitForPromptDispatchLive();
 				// The owning prompt settled without going live (setup
@@ -12173,9 +12175,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// not-admitted so the caller (the ACP bridge) keeps its content for the
 		// host; the enqueue below is synchronous, so nothing interleaves
 		// between this check and the message landing on the queue.
-		if (options?.requireActiveRun && (this.#abortInProgress || !this.isStreaming || !this.#clientOwnsRun())) {
+		if (
+			options?.requireActiveRun &&
+			(this.#abortInProgress || !this.#clientOwnsRun() || !(this.isStreaming || this.#clientHeldPausedRun()))
+		) {
 			return false;
 		}
+		// Admitted into a paused run: no loop polls the queue until outside
+		// work wakes it, so the drain below resumes the run with this message.
+		const resumesPausedRun = options?.requireActiveRun === true && !this.isStreaming;
 		if (mode === "aside") {
 			if (await this.#sessionGenerationChanged(sessionGeneration)) return false;
 			const records: AgentMessage[] = [...prependMessages, ...attachmentSourceNotices];
@@ -12213,8 +12221,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		options?.onPromptAdmitted?.();
 		// joinActiveTurn admission must never start an autonomous turn: the
 		// live run owns delivery, and an idle queue stays put until the host
-		// decides what to do with its content.
-		if (!options?.skipIdleDrain) {
+		// decides what to do with its content. Resuming a paused run the
+		// client's prompt still owns is not autonomous: its events reach the
+		// client under that prompt. Scheduling it is synchronous with the
+		// enqueue, so the run cannot close in between.
+		if (!options?.skipIdleDrain || resumesPausedRun) {
 			this.#scheduleIdleQueueDrain();
 		}
 		return true;
@@ -12344,6 +12355,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	#clientOwnsRun(): boolean {
 		return this.#clientPromptInFlightCount > 0 || this.#clientBridge?.deferAgentInitiatedTurns === false;
+	}
+
+	/**
+	 * Whether the open run is paused (no loop or prompt in flight, waiting on
+	 * {@link wakeSources}) while the ACP bridge keeps the client's
+	 * session/prompt open over it: a steer can resume it under that prompt.
+	 */
+	#clientHeldPausedRun(): boolean {
+		return this.#runActive && !this.isStreaming && this.#clientBridge?.deferAgentInitiatedTurns === false;
 	}
 
 	/**
