@@ -220,3 +220,18 @@ still open.
 19.4.7 rebased cleanly with no conflicts.
 
 19.4.8 rebased cleanly with no conflicts.
+
+19.4.9 conflicted in four carried commits, all in `acp-agent.ts` or
+`acp-agent.test.ts`. Upstream added `prePlanModel` and `planModelSync` to
+`ManagedSessionRecord` (and its factory) beside where #14797 adds
+`resumePromptPending` and `resumePromptUnsubscribe`; both field sets are kept.
+In the subagent-session commit (#15043), upstream's `ConfiguredThinkingLevel`
+import from `utils/render-utils` and the fork's `EventBus` import (source and
+`acp-agent.test.ts`) are both kept. In the Yolo-mode commit, upstream added a
+plan-model test ("reports the configured plan model and restores the active
+model and effort on Default") where the fork adds its yolo test; both tests
+are kept, and the duplicated plan-proposal test header from the conflict was
+dropped. In the subagent prompt/cancel/handoff commit, upstream's
+`routedModelsAreEqual` import from `@oh-my-pi/pi-catalog/models` and the fork's
+`Snowflake` import from `@oh-my-pi/pi-utils` are both kept. No carried PR is
+covered by upstream; #15043 is still open.
