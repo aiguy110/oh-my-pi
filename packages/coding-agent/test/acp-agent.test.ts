@@ -552,7 +552,7 @@ interface AgentHarness {
 	abortController: AbortController;
 	sessions: FakeAgentSession[];
 	setToolUIContextSpies: SetToolUIContextSpy[];
-	sessionFactoryOptions: Array<{ interactivePrompts?: boolean } | undefined>;
+	sessionFactoryOptions: Array<{ interactivePrompts?: boolean; appendSystemPrompt?: string } | undefined>;
 	cwdA: string;
 	cwdB: string;
 	findSession(sessionId: string): FakeAgentSession | undefined;
@@ -652,7 +652,7 @@ async function createHarness(options: HarnessOptions = {}): Promise<AgentHarness
 
 	const initialSession = new FakeAgentSession(cwdA);
 	sessions.push(initialSession);
-	const factory = async (cwd: string, factoryOptions?: { interactivePrompts?: boolean }) => {
+	const factory = async (cwd: string, factoryOptions?: NonNullable<AgentHarness["sessionFactoryOptions"][number]>) => {
 		const session = new FakeAgentSession(cwd);
 		if (options.undiscoveredModels) session.undiscoveredModels = [...options.undiscoveredModels];
 		if (options.authStorage) session.authStorage = options.authStorage;
@@ -956,6 +956,33 @@ describe("ACP agent", () => {
 
 		await harness.agent.dispose();
 		expect(fs.existsSync(sessionFile)).toBe(true);
+	});
+
+	it("appends ACP instructions when creating a session and ignores a replacement string", async () => {
+		const harness = await createHarness();
+		const _meta = { systemPrompt: { append: "You are Ada." } };
+		const created = await harness.agent.newSession({ cwd: harness.cwdA, mcpServers: [], _meta });
+		const session = harness.findSession(created.sessionId)!;
+		session.sessionManager.appendMessage(userMessage("fork me"));
+		await session.sessionManager.flush();
+		await harness.agent.unstable_forkSession({
+			sessionId: created.sessionId,
+			cwd: harness.cwdA,
+			mcpServers: [],
+			_meta,
+		});
+		await harness.agent.closeSession({ sessionId: created.sessionId });
+		await harness.agent.loadSession({ sessionId: created.sessionId, cwd: harness.cwdA, mcpServers: [], _meta });
+		await harness.agent.closeSession({ sessionId: created.sessionId });
+		await harness.agent.resumeSession({ sessionId: created.sessionId, cwd: harness.cwdA, mcpServers: [], _meta });
+		await harness.agent.newSession({ cwd: harness.cwdA, mcpServers: [], _meta: { systemPrompt: "replace" } });
+		expect(harness.sessionFactoryOptions).toEqual([
+			{ interactivePrompts: false, appendSystemPrompt: "You are Ada." },
+			{ interactivePrompts: false, appendSystemPrompt: "You are Ada." },
+			{ interactivePrompts: false, appendSystemPrompt: "You are Ada." },
+			{ interactivePrompts: false, appendSystemPrompt: "You are Ada." },
+			{ interactivePrompts: false },
+		]);
 	});
 
 	it("lists and keeps a session/new once it holds a conversation", async () => {

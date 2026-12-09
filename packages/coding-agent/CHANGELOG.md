@@ -264,6 +264,9 @@
 - `omp size-bench` gives models that reason despite disabled reasoning enough room to answer and marks truncated non-answers as unscored.
 - Anthropic remote compaction preserves retained tool results in summaries when an extension adds messages through a `context` hook ([#22308](https://github.com/can1357/oh-my-pi/issues/22308)).
 - `edit.autoRepair` no longer overwrites concurrent saves. Auto-repair and magic edits also omit prompt and reply contents from `model_usage.completion` entries ([#22270](https://github.com/can1357/oh-my-pi/pull/22270) by [@asuffield](https://github.com/asuffield)).
+### Added
+
+- ACP clients can append session-specific instructions with `_meta.systemPrompt.append` without replacing the existing system prompt.
 
 ## [19.4.9] - 2026-12-08
 

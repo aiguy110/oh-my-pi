@@ -424,6 +424,29 @@ function steeringQueueFromMeta(meta: unknown): "steering" | "followUp" {
 	return "steering";
 }
 
+/**
+ * `_meta.systemPrompt.append` of `session/new`/`load`/`resume`/`fork` (the shape
+ * claude-agent-acp accepts): text appended to the session's system prompt, after
+ * any `APPEND_SYSTEM.md`/`--append-system-prompt`. A string `_meta.systemPrompt`
+ * (full replacement) is not supported and is ignored.
+ */
+function appendSystemPromptFromMeta(meta: unknown): string | undefined {
+	if (typeof meta !== "object" || meta === null) return undefined;
+	const systemPrompt = (meta as Record<string, unknown>).systemPrompt;
+	if (typeof systemPrompt === "string") {
+		logger.warn("Ignoring ACP _meta.systemPrompt replacement; only _meta.systemPrompt.append is supported");
+		return undefined;
+	}
+	if (typeof systemPrompt !== "object" || systemPrompt === null) return undefined;
+	const append = (systemPrompt as Record<string, unknown>).append;
+	if (append === undefined) return undefined;
+	if (typeof append !== "string") {
+		logger.warn("Ignoring non-string ACP _meta.systemPrompt.append", { type: typeof append });
+		return undefined;
+	}
+	return append.trim() ? append : undefined;
+}
+
 type CompactionUpdate = Extract<SessionUpdate, { sessionUpdate: "compaction_update" }>;
 
 type AcpExtNotification = {
@@ -531,7 +554,7 @@ type AcpSessionHandle = {
 
 type CreateAcpSession = (
 	cwd: string,
-	options?: { interactivePrompts?: boolean },
+	options?: { interactivePrompts?: boolean; appendSystemPrompt?: string },
 ) => Promise<AgentSession | AcpSessionHandle>;
 
 type PreparedAcpSession = {
@@ -1197,7 +1220,7 @@ export class AcpAgent implements Agent {
 
 	async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
 		this.#assertAbsoluteCwd(params.cwd);
-		const record = await this.#createNewSessionRecord(params.cwd, params.mcpServers);
+		const record = await this.#createNewSessionRecord(params.cwd, params.mcpServers, params._meta);
 		await record.session.modelRegistry.awaitBackgroundRefresh();
 		const response: NewSessionResponse = {
 			sessionId: record.protocolSessionId,
@@ -1213,7 +1236,7 @@ export class AcpAgent implements Agent {
 		// A live parent's children keep streaming during the awaits below; the client
 		// need not have kept the earlier tree, so re-establish it first.
 		this.#sessions.get(params.sessionId)?.subagents?.announceAll();
-		const record = await this.#loadManagedSession(params.sessionId, params.cwd, params.mcpServers);
+		const record = await this.#loadManagedSession(params.sessionId, params.cwd, params.mcpServers, params._meta);
 		await this.#replaySessionHistory(record);
 		await record.session.modelRegistry.awaitBackgroundRefresh();
 		const response: LoadSessionResponse = {
@@ -1247,7 +1270,12 @@ export class AcpAgent implements Agent {
 	async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
 		this.#assertAbsoluteCwd(params.cwd);
 		this.#sessions.get(params.sessionId)?.subagents?.announceAll();
-		const record = await this.#resumeManagedSession(params.sessionId, params.cwd, params.mcpServers ?? []);
+		const record = await this.#loadManagedSession(
+			params.sessionId,
+			params.cwd,
+			params.mcpServers ?? [],
+			params._meta,
+		);
 		await record.session.modelRegistry.awaitBackgroundRefresh();
 		const response: ResumeSessionResponse = {
 			configOptions: this.#buildConfigOptions(record.session),
@@ -2075,11 +2103,18 @@ export class AcpAgent implements Agent {
 		);
 	}
 
-	async #createNewSessionRecord(cwd: string, mcpServers: McpServer[]): Promise<ManagedSessionRecord> {
+	/** Options for a freshly created session; `_meta.systemPrompt.append` is appended to the system prompt. */
+	#sessionCreateOptions(meta: unknown): { interactivePrompts: boolean; appendSystemPrompt?: string } {
+		const appendSystemPrompt = appendSystemPromptFromMeta(meta);
+		return {
+			interactivePrompts: this.#clientCapabilities?.elicitation?.form != null,
+			...(appendSystemPrompt ? { appendSystemPrompt } : {}),
+		};
+	}
+
+	async #createNewSessionRecord(cwd: string, mcpServers: McpServer[], meta: unknown): Promise<ManagedSessionRecord> {
 		const prepared = normalizeCreatedAcpSession(
-			await this.#createSession(path.resolve(cwd), {
-				interactivePrompts: this.#clientCapabilities?.elicitation?.form != null,
-			}),
+			await this.#createSession(path.resolve(cwd), this.#sessionCreateOptions(meta)),
 		);
 		const { session } = prepared;
 		try {
@@ -2091,7 +2126,12 @@ export class AcpAgent implements Agent {
 		return await this.#registerPreparedSession(prepared, mcpServers);
 	}
 
-	async #loadManagedSession(sessionId: string, cwd: string, mcpServers: McpServer[]): Promise<ManagedSessionRecord> {
+	async #loadManagedSession(
+		sessionId: string,
+		cwd: string,
+		mcpServers: McpServer[],
+		meta: unknown,
+	): Promise<ManagedSessionRecord> {
 		const existing = this.#sessions.get(sessionId);
 		if (existing) {
 			this.#assertMatchingCwd(existing.session, cwd);
@@ -2100,19 +2140,7 @@ export class AcpAgent implements Agent {
 		}
 
 		const storedSession = await this.#findHandleSession(sessionId, cwd);
-		return await this.#openStoredSession(storedSession.path, cwd, mcpServers, sessionId);
-	}
-
-	async #resumeManagedSession(sessionId: string, cwd: string, mcpServers: McpServer[]): Promise<ManagedSessionRecord> {
-		const existing = this.#sessions.get(sessionId);
-		if (existing) {
-			this.#assertMatchingCwd(existing.session, cwd);
-			await this.#configureMcpServers(existing, mcpServers);
-			return existing;
-		}
-
-		const storedSession = await this.#findHandleSession(sessionId, cwd);
-		return await this.#openStoredSession(storedSession.path, cwd, mcpServers, sessionId);
+		return await this.#openStoredSession(storedSession.path, cwd, mcpServers, sessionId, meta);
 	}
 
 	/** The stored session behind `handle`: the session an extension moved it to, else the handle's own. */
@@ -2144,9 +2172,7 @@ export class AcpAgent implements Agent {
 	async #forkManagedSession(params: ForkSessionRequest): Promise<ManagedSessionRecord> {
 		const sourcePath = await this.#resolveForkSourceSessionPath(params.sessionId);
 		const prepared = normalizeCreatedAcpSession(
-			await this.#createSession(path.resolve(params.cwd), {
-				interactivePrompts: this.#clientCapabilities?.elicitation?.form != null,
-			}),
+			await this.#createSession(path.resolve(params.cwd), this.#sessionCreateOptions(params._meta)),
 		);
 		const { session } = prepared;
 		try {
@@ -2171,11 +2197,10 @@ export class AcpAgent implements Agent {
 		cwd: string,
 		mcpServers: McpServer[],
 		protocolSessionId: string,
+		meta: unknown,
 	): Promise<ManagedSessionRecord> {
 		const prepared = normalizeCreatedAcpSession(
-			await this.#createSession(path.resolve(cwd), {
-				interactivePrompts: this.#clientCapabilities?.elicitation?.form != null,
-			}),
+			await this.#createSession(path.resolve(cwd), this.#sessionCreateOptions(meta)),
 		);
 		const { session } = prepared;
 		try {

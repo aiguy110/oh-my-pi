@@ -524,7 +524,10 @@ interface AcpSessionHandle {
 	subagentEventBus: EventBus;
 }
 
-type AcpSessionFactory = (cwd: string, options?: { interactivePrompts?: boolean }) => Promise<AcpSessionHandle>;
+type AcpSessionFactory = (
+	cwd: string,
+	options?: { interactivePrompts?: boolean; appendSystemPrompt?: string },
+) => Promise<AcpSessionHandle>;
 
 const API_KEY_REQUIRES_MODEL =
 	"--api-key requires a model to be specified via --model, --provider/--model, or --models";
@@ -636,6 +639,13 @@ export function createAcpSessionFactory(args: AcpSessionFactoryOptions): AcpSess
 			? await loadTrustedSessionExtensions(args.baseOptions, cwd, eventBus)
 			: undefined;
 		if (trustedExtensions) assertTrustedExtensionsLoaded(trustedExtensions.errors);
+		// A client `_meta.systemPrompt.append` follows APPEND_SYSTEM.md / --append-system-prompt.
+		const clientAppend = factoryOptions?.appendSystemPrompt;
+		if (clientAppend) {
+			const baseAppend = nextOptions.appendSystemPrompt;
+			nextOptions.appendSystemPrompt = baseAppend ? `${baseAppend}\n\n${clientAppend}` : clientAppend;
+		}
+
 		// Like every top-level session, it holds process-wide effects on its own project's settings until disposed.
 		const { session: nextSession, setToolUIContext } = await args.createSession({
 			...nextOptions,
