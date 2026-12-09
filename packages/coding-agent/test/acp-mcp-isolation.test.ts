@@ -108,6 +108,18 @@ it("re-resolves the title policy in the session cwd (PR #3736)", async () => {
 	expect(createSession.mock.calls[0]?.[0].titleSystemPrompt).toBe("Project-specific title policy.");
 });
 
+it("appends a client _meta.systemPrompt.append after the CLI/APPEND_SYSTEM.md append", async () => {
+	using dir = TempDir.createSync("pi-acp-append-prompt-");
+	const createSession = recordCreation();
+	const open = factory(dir, { baseOptions: { appendSystemPrompt: "From APPEND_SYSTEM.md" }, createSession });
+	await open(dir.path(), { appendSystemPrompt: "From the client" });
+	await open(dir.path());
+	expect(createSession.mock.calls.map(call => call[0].appendSystemPrompt)).toEqual([
+		"From APPEND_SYSTEM.md\n\nFrom the client",
+		"From APPEND_SYSTEM.md",
+	]);
+});
+
 describe("createAcpSessionFactory scope rebuild after discovery", () => {
 	it("does not write the scope of a session disposed while discovery is pending", async () => {
 		using tempDir = TempDir.createSync("pi-acp-scope-disposal-");
