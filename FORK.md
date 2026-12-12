@@ -4,8 +4,8 @@ Tandem installs `@oh-my-pi/pi-coding-agent` (ACP agent id `omp`) from this
 branch (`tandem` on https://github.com/aiguy110/oh-my-pi) to carry upstream ACP
 PRs that are not merged yet.
 
-- Baseline: `upstream` at `67e3ac158b` (the 19.4.9 release commit, tag
-  `v19.4.9`), so the published 19.4.1 natives addon matches the tree.
+- Baseline: `upstream` at `1260b67459` (the 19.5.1 release commit, tag
+  `v19.5.1`), so the published 19.4.1 natives addon matches the tree.
 - Package name is unchanged (`@oh-my-pi/pi-coding-agent`); the entry point is
   `packages/coding-agent/src/cli.ts`.
 
@@ -18,6 +18,9 @@ PRs that are not merged yet.
 | [#14797](https://github.com/can1357/oh-my-pi/pull/14797) | Restore MCP tool routes before the first resumed ACP prompt |
 | [#15043](https://github.com/can1357/oh-my-pi/pull/15043) | Subagents exposed as ACP subagent sessions (`subagent_update`, `session_message`) |
 | [#21517](https://github.com/can1357/oh-my-pi/pull/21517) | Tool-call intent labels on ACP `tool_call` updates as `_meta.intent` |
+
+- `feat(acp): accept appended system prompts from ACP clients` adds `_meta.systemPrompt.append`
+  for newly created and reopened sessions. Offerable upstream; not yet proposed.
 
 Tandem-only commits (never upstream):
 

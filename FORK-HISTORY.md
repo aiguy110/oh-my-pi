@@ -235,3 +235,47 @@ dropped. In the subagent prompt/cancel/handoff commit, upstream's
 `routedModelsAreEqual` import from `@oh-my-pi/pi-catalog/models` and the fork's
 `Snowflake` import from `@oh-my-pi/pi-utils` are both kept. No carried PR is
 covered by upstream; #15043 is still open.
+
+19.4.10 conflicted in three carried commits and needed one test-driven fix.
+In #14797, upstream's `ManagedSessionRecord` cleanup in `acp-agent.ts` now
+resets `pendingLifetimeNotifications` (it generalized the compaction-only
+buffer to also carry `_omp/retry/*` notifications), so `#disposeSessionRecord`
+keeps that reset plus the fork's `resumePromptUnsubscribe`. In #15043 the
+record factory likewise keeps `pendingLifetimeNotifications` beside the fork's
+`subagents`. In the subagent prompt/cancel/handoff commit, upstream's
+`attachIrcWakeTurnMonitor` in `task/executor.ts` added `undriven: true` to the
+wake turn's finalize call; the fork's `publishMessageResult` now uses
+`deliverUserResult` instead of `userPrompted`, and both keep `undriven`. In the
+steer/`compaction_update` commit, upstream's `AcpLifetimeNotification` type is
+kept as the buffer type, widened to also accept the fork's `{ update:
+CompactionUpdate }` variant; `#deliverCompactionNotification` is folded into
+upstream's `#deliverLifetimeNotification`, and the `activeCompaction` field is
+added to the record. Upstream also made `mcpServers` required on
+`ResumeSessionRequest`, so the `resumeSession` call in the system-prompt-append
+test passes `mcpServers: []`. Upstream's new cancel-failure test ("does not
+re-open backgrounded tool calls") failed against the #12716 event chain,
+because a cancel could land while a call's `tool_execution_end` was still
+queued, and its still-queued `tool_call` handler then re-opened the call.
+`AcpAgent#trackPromptEvent` now drops a call from `openToolCallIds` when its
+end arrives and records it in the new `endedToolCallIds`, so the queued
+handler does not re-add it; this is folded into the #12716 commit. No carried
+PR is covered by upstream; #15043 is still open.
+
+19.4.11 rebased cleanly with no conflicts.
+
+19.5.0 rebased cleanly with no conflicts.
+
+19.5.1 hit two conflicts and then rebased cleanly. In #14797 (restore MCP
+tool routes before the first resumed prompt), upstream added
+`SessionTools#refreshToolCatalog` directly above `#prepareBaseSystemPrompt` in
+`session/session-tools.ts`, so the hunk collided with the fork's new
+`absorbHeldRoster` parameter on `#prepareBaseSystemPrompt`. Both are kept:
+upstream's `refreshToolCatalog` and the fork's two-parameter signature. In
+#15043 (ACP subagent sessions), `test/acp-agent.test.ts` gained
+`undiscoveredModels` in `HarnessOptions` upstream, beside the fork's
+`subagentEventBus`; both options are kept. In the read-only Collab rooms
+commit, the import block of `modes/acp/acp-agent.ts` gained upstream's
+`formatModelStringWithRouting`/`resolveExactModelIdentity` import from
+`config/model-resolver` beside the fork's `CollabController` and
+`cfgCollabAutoStart` imports; all are kept, in alphabetical order. No carried
+PR is covered by upstream.
