@@ -21,6 +21,10 @@ PRs that are not merged yet.
 
 - `feat(acp): accept appended system prompts from ACP clients` adds `_meta.systemPrompt.append`
   for newly created and reopened sessions. Offerable upstream; not yet proposed.
+- `feat(acp): flag subscription billing on usage_update` adds
+  `_meta.omp.usingSubscription` to every `usage_update`, so clients can mark
+  `cost` as notional the way the TUI prints `S`/`(sub)`. Offerable upstream;
+  not yet proposed.
 
 Tandem-only commits (never upstream):
 
