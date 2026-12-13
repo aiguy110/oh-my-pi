@@ -79,6 +79,7 @@ import type {
 	BeforeSubagentSpawnEvent,
 	BeforeSubagentSpawnEventResult,
 	CompactOptions,
+	ContextMarker,
 	ContextBreakdown,
 	ContextEvent,
 	ContextEventResult,
@@ -1417,6 +1418,20 @@ export class ExtensionRunner {
 	/** Every extension this runner loaded, in load order, including suspended ones. */
 	getLoadedExtensions(): readonly Extension[] {
 		return this.#loadOrder ?? this.extensions;
+	}
+
+	/** Context markers set by this session's active extensions, in load order. */
+	getContextMarkers(): ContextMarker[] {
+		return this.extensions.flatMap(extension => extension.contextMarkers ?? []);
+	}
+
+	/** Call `listener` whenever an extension replaces its context markers; returns the unsubscribe. */
+	onContextMarkersChanged(listener: () => void): () => void {
+		const listeners = (this.runtime.contextMarkerListeners ??= new Set());
+		listeners.add(listener);
+		return () => {
+			listeners.delete(listener);
+		};
 	}
 
 	/** Whether the extension loaded from `extensionPath` is present and not suspended. */
