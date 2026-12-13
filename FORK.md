@@ -25,6 +25,11 @@ PRs that are not merged yet.
   `_meta.omp.usingSubscription` to every `usage_update`, so clients can mark
   `cost` as notional the way the TUI prints `S`/`(sub)`. Offerable upstream;
   not yet proposed.
+- `feat(acp): list context gauge markers on usage_update` adds
+  `_meta.omp.contextMarkers` to every `usage_update`: omp's auto-compact and
+  speculative-summary thresholds (the points the TUI gauge marks) plus markers
+  extensions set with the new `pi.setContextMarkers()`. A marker change sends a
+  fresh `usage_update`. Offerable upstream; not yet proposed.
 
 Tandem-only commits (never upstream):
 
