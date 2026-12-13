@@ -2203,6 +2203,18 @@ export type ShortcutConflict =
 	| { kind: "extension"; extensionPath: string };
 
 /**
+ * A point on the context-window gauge an extension wants hosts to mark, such as a
+ * threshold where it changes behavior. `kind` is a short machine-readable tag
+ * (`soft_breakpoint`); `label` is optional display text.
+ */
+export interface ContextMarker {
+	/** Position in tokens, a positive finite number. */
+	tokens: number;
+	kind: string;
+	label?: string;
+}
+
+/**
  * ExtensionAPI passed to extension factory functions.
  *
  * Methods retain their extension binding when destructured or passed as callbacks.
@@ -2423,6 +2435,14 @@ export interface ExtensionAPI {
 
 	/** Set the display label for this extension, or set a label on a specific entry. */
 	setLabel(entryIdOrLabel: string, label?: string | undefined): void;
+
+	/**
+	 * Replace this extension's context markers for this session; `undefined` or an empty list clears
+	 * them. Hosts that draw a context gauge (ACP clients via `usage_update`) show them beside
+	 * omp's own compaction thresholds. Recompute them when the model's window may change, e.g. on
+	 * `turn_start`. Throws on a marker without a positive finite `tokens` or a non-empty `kind`.
+	 */
+	setContextMarkers(markers: readonly ContextMarker[] | undefined): void;
 
 	/** Get the value of a registered CLI flag. */
 	getFlag(name: string): boolean | string | undefined;
@@ -2834,6 +2854,8 @@ export interface ExtensionRuntimeState {
 	flagValues: Map<string, boolean | string>;
 	/** Provider registrations queued during extension loading, processed during session initialization */
 	pendingProviderRegistrations: Array<{ name: string; config: ProviderConfig; sourceId: string }>;
+	/** Called whenever an extension of this session replaces its context markers. */
+	contextMarkerListeners?: Set<() => void>;
 	/** Queue a provider registration until initialization, then apply it immediately. */
 	registerProvider(name: string, config: ProviderConfig, sourceId: string): void;
 	/** Remove a queued or initialized provider registration. */
@@ -2934,6 +2956,8 @@ export interface Extension {
 	shortcuts: Map<KeyId, ExtensionShortcut>;
 	/** Set once the extension calls `registerProvider`; providers feed startup model resolution. */
 	registersProviders?: boolean;
+	/** Markers set with `setContextMarkers`; absent when none. */
+	contextMarkers?: readonly ContextMarker[];
 }
 
 /**
