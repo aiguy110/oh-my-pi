@@ -221,6 +221,8 @@ class FakeAgentSession {
 	#models: Model[];
 	/** Models `modelRegistry.awaitBackgroundRefresh()` discovers, like a cold-start background refresh. */
 	undiscoveredModels: Model[] = [];
+	/** Backs `modelRegistry.isUsingSubscription()` for every model. */
+	usingSubscription = false;
 	readonly #listeners = new Set<(event: AgentSessionEvent) => void>();
 	readonly #sessionChangeCallbacks = new Set<() => void>();
 	#subagentHydration: Promise<void> | undefined;
@@ -249,6 +251,7 @@ class FakeAgentSession {
 		getApiKey: (model: Model) => Promise<string>;
 		awaitBackgroundRefresh: () => Promise<void>;
 		getAvailable: () => Model[];
+		isUsingSubscription: (model: Model) => boolean;
 		authStorage?: AuthStorage;
 	} {
 		return {
@@ -257,6 +260,7 @@ class FakeAgentSession {
 				this.#models = [...this.#models, ...this.undiscoveredModels.splice(0)];
 			},
 			getAvailable: () => this.#models,
+			isUsingSubscription: () => this.usingSubscription,
 			...(this.authStorage ? { authStorage: this.authStorage } : {}),
 		};
 	}
@@ -1977,6 +1981,20 @@ describe("ACP agent", () => {
 			list.mockRestore();
 		}
 		expect(lastCost(harness, sessionId)).toBeCloseTo(1.5, 10);
+	});
+
+	it("flags subscription billing on usage_update", async () => {
+		const { harness, sessionId, session } = await openSession();
+		session.getContextUsage = () => ({ contextWindow: 1000, tokens: 10 });
+		session.usingSubscription = true;
+		await promptText(harness, sessionId, "ping");
+		session.usingSubscription = false;
+		await promptText(harness, sessionId, "pong");
+		const flags = updatesOf(harness, "usage_update", sessionId).map(
+			update => (update as { _meta?: { omp?: { usingSubscription?: boolean } } })._meta?.omp?.usingSubscription,
+		);
+		expect(flags).toContain(true);
+		expect(flags.at(-1)).toBe(false);
 	});
 
 	it("counts a loaded session's persisted background subagent spend (#19102)", async () => {
