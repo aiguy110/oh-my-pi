@@ -45,6 +45,7 @@ import { notifyTranscriptPresentersChanged } from "../../session/transcript/tran
 import type {
 	AssistantTextRenderer,
 	AssistantThinkingRenderer,
+	ContextMarker,
 	Extension,
 	ExtensionAPI,
 	ExtensionContext,
@@ -127,6 +128,7 @@ export class ExtensionRuntimeNotInitializedError extends Error {
  */
 export class ExtensionRuntime implements IExtensionRuntime {
 	flagValues = new Map<string, boolean | string>();
+	readonly contextMarkerListeners = new Set<() => void>();
 	pendingProviderRegistrations: Array<{ name: string; config: ProviderConfig; sourceId: string }> = [];
 
 	registerProvider(name: string, config: ProviderConfig, sourceId: string): void {
@@ -201,6 +203,27 @@ export class ExtensionRuntime implements IExtensionRuntime {
 	setSessionName(): Promise<void> {
 		throw new ExtensionRuntimeNotInitializedError();
 	}
+}
+
+/** A validated copy of `marker`; throws on a marker hosts could not place. */
+function normalizeContextMarker(marker: ContextMarker): ContextMarker {
+	const { tokens, kind, label } = marker;
+	if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) {
+		throw new TypeError(`setContextMarkers: tokens must be a positive finite number, got ${String(tokens)}`);
+	}
+	if (typeof kind !== "string" || kind.length === 0) {
+		throw new TypeError("setContextMarkers: kind must be a non-empty string");
+	}
+	return label === undefined ? { tokens, kind } : { tokens, kind, label: String(label) };
+}
+
+function sameContextMarkers(a: readonly ContextMarker[] | undefined, b: readonly ContextMarker[] | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	return a.every((marker, index) => {
+		const other = b[index]!;
+		return marker.tokens === other.tokens && marker.kind === other.kind && marker.label === other.label;
+	});
 }
 
 /**
@@ -279,6 +302,14 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 
 	setLabel(label: string): void {
 		this.extension.label = label;
+	}
+
+	setContextMarkers(markers: readonly ContextMarker[] | undefined): void {
+		const next = markers && markers.length > 0 ? markers.map(normalizeContextMarker) : undefined;
+		// Hooks re-send the same markers every turn; only a real change reaches hosts.
+		if (sameContextMarkers(this.extension.contextMarkers, next)) return;
+		this.extension.contextMarkers = next;
+		for (const listener of this.runtime.contextMarkerListeners ?? []) listener();
 	}
 
 	registerShortcut(

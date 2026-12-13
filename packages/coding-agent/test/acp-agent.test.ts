@@ -21,9 +21,15 @@ import { cfgCollabAutoStart, cfgCollabRelayUrl } from "@oh-my-pi/pi-coding-agent
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { type ResolvedModelRoleValue, resolveModelRoleValue } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import type { ExtensionAskDialogResult, ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
+import type {
+	ContextMarker,
+	ExtensionAPI,
+	ExtensionAskDialogResult,
+	ExtensionFactory,
+	ExtensionUIContext,
+} from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import { cfgExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
-import { ExtensionRuntime } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
+import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import { resolveLocalUrlToPath } from "@oh-my-pi/pi-coding-agent/internal-urls";
@@ -191,6 +197,7 @@ class FakeAgentSession {
 	thinkingLevel: ConfiguredThinkingLevel | undefined;
 	customCommands: unknown[] = [];
 	extensionRunner: ExtensionRunner | undefined = undefined;
+	autoCompactionEnabled = false;
 	isStreaming = false;
 	isAborting = false;
 	queuedMessageCount = 0;
@@ -543,6 +550,8 @@ interface HarnessOptions {
 	permissionHandler?: (request: RequestPermissionRequest) => void;
 	/** Gives each session the factory creates a real extension runner with no extensions. */
 	extensionRunners?: boolean;
+	/** Gives each created session a real extension runner with these extensions (implies `extensionRunners`). */
+	extensionFactories?: ExtensionFactory[];
 	/** Exposed to each created session's `modelRegistry` for MCP credential round-trips. */
 	authStorage?: AuthStorage;
 	/** Models each created session only lists after its background model refresh. */
@@ -662,10 +671,15 @@ async function createHarness(options: HarnessOptions = {}): Promise<AgentHarness
 		const session = new FakeAgentSession(cwd);
 		if (options.undiscoveredModels) session.undiscoveredModels = [...options.undiscoveredModels];
 		if (options.authStorage) session.authStorage = options.authStorage;
-		if (options.extensionRunners) {
+		if (options.extensionRunners || options.extensionFactories) {
+			const runtime = new ExtensionRuntime();
+			const extensions = [];
+			for (const extensionFactory of options.extensionFactories ?? []) {
+				extensions.push(await loadExtensionFromFactory(extensionFactory, cwd, new EventBus(), runtime));
+			}
 			session.extensionRunner = new ExtensionRunner(
-				[],
-				new ExtensionRuntime(),
+				extensions,
+				runtime,
 				cwd,
 				session.sessionManager,
 				{} as ModelRegistry,
@@ -1981,6 +1995,48 @@ describe("ACP agent", () => {
 		);
 		expect(flags).toContain(true);
 		expect(flags.at(-1)).toBe(false);
+	});
+
+	it("lists compaction thresholds and extension context markers on usage_update", async () => {
+		let api: ExtensionAPI | undefined;
+		const { harness, sessionId, session } = await openSession({
+			extensionFactories: [
+				pi => {
+					api = pi;
+				},
+			],
+		});
+		const markersOf = () =>
+			updatesOf(harness, "usage_update", sessionId).map(
+				update => (update as { _meta?: { omp?: { contextMarkers?: ContextMarker[] } } })._meta?.omp?.contextMarkers,
+			);
+		session.getContextUsage = () => ({ contextWindow: 1000, tokens: 10 });
+		session.autoCompactionEnabled = true;
+		expect(() => api!.setContextMarkers([{ tokens: 0, kind: "soft_breakpoint" }])).toThrow(TypeError);
+		api!.setContextMarkers([{ tokens: 300, kind: "soft_breakpoint", label: "Soft" }]);
+		await promptText(harness, sessionId, "ping");
+
+		const markers = markersOf().at(-1)!;
+		expect(markers).toContainEqual({ tokens: 300, kind: "soft_breakpoint", label: "Soft" });
+		const autoCompact = markers.find(marker => marker.kind === "auto_compact");
+		expect(autoCompact?.tokens).toBeGreaterThan(0);
+		expect(autoCompact?.tokens).toBeLessThanOrEqual(1000);
+
+		// Re-sending the same markers is not a change; clearing them reaches the client at once.
+		const sent = markersOf().length;
+		api!.setContextMarkers([{ tokens: 300, kind: "soft_breakpoint", label: "Soft" }]);
+		api!.setContextMarkers(undefined);
+		await until(() => markersOf().length === sent + 1);
+		expect(markersOf().length).toBe(sent + 1);
+		expect(
+			markersOf()
+				.at(-1)!
+				.some(marker => marker.kind === "soft_breakpoint"),
+		).toBe(false);
+
+		session.autoCompactionEnabled = false;
+		await promptText(harness, sessionId, "pong");
+		expect(markersOf().at(-1)).toEqual([]);
 	});
 
 	it("counts a loaded session's persisted background subagent spend (#19102)", async () => {
