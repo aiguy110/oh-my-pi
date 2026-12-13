@@ -66,6 +66,7 @@ import { cfgCollabAutoStart } from "../../collab/settings";
 import { formatModelStringWithRouting, resolveExactModelIdentity } from "../../config/model-resolver";
 import { Settings } from "../../config/settings";
 import {
+	type ContextMarker,
 	type ExtensionFormDialogResult,
 	type ExtensionFormDismissal,
 	type ExtensionUIContext,
@@ -91,7 +92,10 @@ import { resolvePlanModelTransition } from "../../plan-mode/model-transition";
 import { autosaveApprovedPlan } from "../../plan-mode/plan-autosave";
 import { type AgentSession, type AgentSessionEvent, cutsTurnOff } from "../../session/agent-session";
 import { INTERRUPTED_TURN_ERROR } from "../../session/exit-diagnostics";
-import { computeSessionContextBreakdownWithSavings } from "../../session/context-usage-runtime";
+import {
+	computeSessionContextBreakdownWithSavings,
+	getSessionCompactionThresholdTokens,
+} from "../../session/context-usage-runtime";
 import { requestUsageReports } from "../../slash-commands/helpers/usage-report";
 import { escapeHarnessTags } from "../../session/harness-tags";
 import { BlobStore, resolveImageDataSync } from "../../session/blob-store";
@@ -519,6 +523,7 @@ type ManagedSessionRecord = {
 	/** The title this client was last sent: `undefined` while it has none from us, `null` once it must be sent again. */
 	publishedTitle: string | null | undefined;
 	commandMetadataUnsubscribe: (() => void) | undefined;
+	contextMarkersUnsubscribe: (() => void) | undefined;
 	lifetimeUpdatesReady: boolean;
 	pendingLifetimeNotifications: AcpLifetimeNotification[] | undefined;
 	/** The compaction a `compaction_update` reported in progress; its end reuses the id. */
@@ -2488,6 +2493,7 @@ export class AcpAgent implements Agent {
 			lifetimeUnsubscribe: undefined,
 			publishedTitle: undefined,
 			commandMetadataUnsubscribe: undefined,
+			contextMarkersUnsubscribe: undefined,
 			lifetimeUpdatesReady: false,
 			pendingLifetimeNotifications: undefined,
 			activeCompaction: undefined,
@@ -3615,6 +3621,8 @@ export class AcpAgent implements Agent {
 	 * the notification mid-prompt and the end-of-turn send stays as-is.
 	 * `_meta.omp.usingSubscription` mirrors the TUI's `S`/`(sub)` billing mark:
 	 * the active model bills a subscription, so `cost` is notional, not spend.
+	 * `_meta.omp.contextMarkers` lists the gauge points the TUI marks (auto-compact
+	 * and speculative-summary thresholds) plus those extensions set.
 	 */
 	async #emitUsageUpdate(
 		record: ManagedSessionRecord,
@@ -3627,6 +3635,7 @@ export class AcpAgent implements Agent {
 		if (!this.#canDeliver(record, promptTurn)) return;
 		const model = record.session.model;
 		const usingSubscription = model ? record.session.modelRegistry.isUsingSubscription(model) : false;
+		const contextMarkers = this.#contextMarkers(record, contextUsage.contextWindow);
 		await this.#connection.sessionUpdate({
 			sessionId: record.protocolSessionId,
 			update: {
@@ -3634,9 +3643,30 @@ export class AcpAgent implements Agent {
 				size: contextUsage.contextWindow,
 				used: contextUsage.tokens ?? 0,
 				cost: cost > 0 ? { amount: cost, currency: "USD" } : undefined,
-				_meta: { omp: { usingSubscription } },
+				_meta: { omp: { usingSubscription, contextMarkers } },
 			},
 		});
+	}
+
+	/** omp's own compaction thresholds for `contextWindow`, then the session's extension markers. */
+	#contextMarkers(record: ManagedSessionRecord, contextWindow: number): ContextMarker[] {
+		const session = record.session;
+		const markers: ContextMarker[] = [];
+		const thresholds = session.autoCompactionEnabled
+			? getSessionCompactionThresholdTokens(session.settings, contextWindow, session.model)
+			: null;
+		if (thresholds) {
+			if (thresholds.speculationTokens !== null && thresholds.speculationTokens > 0) {
+				markers.push({
+					tokens: thresholds.speculationTokens,
+					kind: "compaction_speculation",
+					label: "Compaction summary starts",
+				});
+			}
+			markers.push({ tokens: thresholds.thresholdTokens, kind: "auto_compact", label: "Auto-compact" });
+		}
+		for (const marker of session.extensionRunner?.getContextMarkers() ?? []) markers.push(marker);
+		return markers;
 	}
 
 	/**
@@ -4043,6 +4073,17 @@ export class AcpAgent implements Agent {
 			uiContext,
 			"rpc",
 		);
+		// A marker change between usage updates would otherwise wait for the next assistant message.
+		// Before the session is known to the client, the first usage_update carries them instead.
+		record.contextMarkersUnsubscribe ??= extensionRunner.onContextMarkersChanged(() => {
+			if (!record.lifetimeUpdatesReady) return;
+			this.#emitUsageUpdate(record).catch((error: unknown) => {
+				logger.warn("ACP usage_update after a context marker change failed", {
+					acpSessionId: record.protocolSessionId,
+					error,
+				});
+			});
+		});
 		await extensionRunner.emit({ type: "session_start" });
 		record.extensionsConfigured = true;
 	}
@@ -4225,6 +4266,7 @@ export class AcpAgent implements Agent {
 		]);
 		record.lifetimeUnsubscribe?.();
 		record.commandMetadataUnsubscribe?.();
+		record.contextMarkersUnsubscribe?.();
 		record.pendingLifetimeNotifications = undefined;
 		record.subagents?.dispose();
 		if (record.mcpManager) {
