@@ -3499,6 +3499,8 @@ export class AcpAgent implements Agent {
 	 * called after each assistant message and each auto-compaction so long
 	 * prompts don't leave ACP clients meter-blind for hours; the schema allows
 	 * the notification mid-prompt and the end-of-turn send stays as-is.
+	 * `_meta.omp.usingSubscription` mirrors the TUI's `S`/`(sub)` billing mark:
+	 * the active model bills a subscription, so `cost` is notional, not spend.
 	 */
 	async #emitUsageUpdate(
 		record: ManagedSessionRecord,
@@ -3509,6 +3511,8 @@ export class AcpAgent implements Agent {
 		if (!contextUsage) return;
 		const cost = await this.#sessionTreeCost(record);
 		if (!this.#canDeliver(record, promptTurn)) return;
+		const model = record.session.model;
+		const usingSubscription = model ? record.session.modelRegistry.isUsingSubscription(model) : false;
 		await this.#connection.sessionUpdate({
 			sessionId: record.protocolSessionId,
 			update: {
@@ -3516,6 +3520,7 @@ export class AcpAgent implements Agent {
 				size: contextUsage.contextWindow,
 				used: contextUsage.tokens ?? 0,
 				cost: cost > 0 ? { amount: cost, currency: "USD" } : undefined,
+				_meta: { omp: { usingSubscription } },
 			},
 		});
 	}
