@@ -502,6 +502,8 @@ type ManagedSessionRecord = {
 	commandMetadataUnsubscribe: (() => void) | undefined;
 	contextMarkersUnsubscribe: (() => void) | undefined;
 	lifetimeUpdatesReady: boolean;
+	/** Tail of the `usage_update` sends; they leave in arrival order whichever handler is slower. */
+	usageTail: Promise<void>;
 	pendingLifetimeNotifications: AcpLifetimeNotification[] | undefined;
 	/** The compaction a `compaction_update` reported in progress; its end reuses the id. */
 	activeCompaction: { id: string; trigger: "auto" | "manual"; startedAt: number } | undefined;
@@ -1538,7 +1540,7 @@ export class AcpAgent implements Agent {
 		// Sample usage synchronously at arrival: a handler that starts later could
 		// otherwise report a figure a back-to-back event already advanced.
 		const usageSnapshot =
-			(event.type === "message_end" && event.message.role === "assistant") || event.type === "auto_compaction_end"
+			event.type === "message_end" && event.message.role === "assistant"
 				? record.session.getContextUsage()
 				: undefined;
 		if (event.type === "agent_end")
@@ -1551,6 +1553,31 @@ export class AcpAgent implements Agent {
 		if (owner) turn.settlementHandler = handling;
 		turn.promptEventHandlers.add(handling);
 		void handling.finally(() => turn.promptEventHandlers.delete(handling));
+		if (usageSnapshot) {
+			// Behind the message's own updates and every earlier usage_update.
+			const usage = this.#queueUsageUpdate(record, turn, usageSnapshot, handling).catch((error: unknown) => {
+				logger.warn("ACP usage_update failed", { error });
+			});
+			turn.promptEventHandlers.add(usage);
+			void usage.finally(() => turn.promptEventHandlers.delete(usage));
+		}
+	}
+
+	/**
+	 * Sends a `usage_update` after `after` settles and every earlier queued one has left, so figures
+	 * reach the client in the order their events arrived even though prompt handlers run concurrently.
+	 */
+	#queueUsageUpdate(
+		record: ManagedSessionRecord,
+		promptTurn: PromptTurnState | undefined,
+		usageSnapshot: ContextUsage | undefined,
+		after?: Promise<unknown>,
+	): Promise<void> {
+		const delivery = Promise.allSettled([record.usageTail, after]).then(() =>
+			this.#emitUsageUpdate(record, promptTurn, usageSnapshot),
+		);
+		record.usageTail = delivery.catch(() => {});
+		return delivery;
 	}
 
 	/** Whether a turn can still send a subsequent ACP update. */
@@ -2105,7 +2132,7 @@ export class AcpAgent implements Agent {
 		);
 		// Dropped before reaching the agent: no `agent_end` will settle the turn.
 		if (!claimed) {
-			await this.#waitForPromptEventHandlers(record);
+			if (record.promptTurn) await this.#waitForPromptEventHandlers(record.promptTurn);
 			this.#finishPrompt(record, { stopReason: "end_turn" });
 		}
 	}
@@ -2299,6 +2326,9 @@ export class AcpAgent implements Agent {
 		try {
 			const unsubscribeEvents = session.subscribe(event => {
 				this.#handleLifetimeEvent(record, event);
+				if (event.type === "auto_compaction_end" || event.type === "manual_compaction_end") {
+					this.#queueCompactionUsageUpdate(record);
+				}
 			});
 			record.lifetimeUnsubscribe = unsubscribeEvents;
 			await this.#configureExtensions(record);
@@ -2347,6 +2377,7 @@ export class AcpAgent implements Agent {
 			commandMetadataUnsubscribe: undefined,
 			contextMarkersUnsubscribe: undefined,
 			lifetimeUpdatesReady: false,
+			usageTail: Promise.resolve(),
 			pendingLifetimeNotifications: undefined,
 			activeCompaction: undefined,
 			subagents: undefined,
@@ -2461,15 +2492,31 @@ export class AcpAgent implements Agent {
 		};
 	}
 
+	/**
+	 * Report the context figure right after a compaction ends, auto or manual (`/compact`,
+	 * an extension's `ctx.compact()`), and whether or not a prompt turn is open: otherwise
+	 * the client's gauge keeps the pre-compaction size until the next assistant message.
+	 * Sampled at arrival and queued behind the compaction's own notification.
+	 */
+	#queueCompactionUsageUpdate(record: ManagedSessionRecord): void {
+		if (!record.lifetimeUpdatesReady) return;
+		const usageSnapshot = record.session.getContextUsage();
+		const delivery = this.#queueUsageUpdate(record, undefined, usageSnapshot, this.#queuedPromptEvents(record));
+		this.#trackLifetimeDelivery(record, "usage_update", delivery);
+	}
+
+	/** Settles once the prompt event handlers already in flight have, so a send chained on it lands behind their updates. */
+	#queuedPromptEvents(record: ManagedSessionRecord): Promise<unknown> {
+		return Promise.allSettled([...(record.promptTurn?.promptEventHandlers ?? [])]);
+	}
+
 	#deliverLifetimeNotification(record: ManagedSessionRecord, notification: AcpLifetimeNotification): void {
 		if ("update" in notification) {
 			// Behind the prompt events already queued, so a tool call the compaction
 			// ended reaches the client before the compaction entity does.
-			const previous = record.promptEventChain ?? Promise.resolve();
-			const delivery = previous.then(() =>
+			const delivery = this.#queuedPromptEvents(record).then(() =>
 				this.#connection.sessionUpdate({ sessionId: record.protocolSessionId, update: notification.update }),
 			);
-			record.promptEventChain = delivery.catch(() => {});
 			this.#trackLifetimeDelivery(record, "compaction_update", delivery);
 			return;
 		}
@@ -2628,12 +2675,6 @@ export class AcpAgent implements Agent {
 		if (!this.#canDeliver(record, promptTurn)) return;
 		if (event.type === "tool_execution_end") {
 			record.toolArgsById.delete(event.toolCallId);
-		}
-		if (
-			(event.type === "message_end" && event.message.role === "assistant") ||
-			event.type === "auto_compaction_end"
-		) {
-			await this.#emitUsageUpdate(record, promptTurn, usageSnapshot);
 		}
 		clearLiveAssistantMessageAfterEvent(record, event);
 
@@ -3450,7 +3491,7 @@ export class AcpAgent implements Agent {
 	}
 
 	async #emitEndOfTurnUpdates(record: ManagedSessionRecord, promptTurn: PromptTurnState): Promise<void> {
-		await this.#emitUsageUpdate(record, promptTurn);
+		await this.#queueUsageUpdate(record, promptTurn, undefined);
 
 		if (!this.#canDeliver(record, promptTurn)) return;
 		await this.#connection.sessionUpdate({
@@ -3465,7 +3506,7 @@ export class AcpAgent implements Agent {
 
 	/**
 	 * Send the current context figure as `usage_update` (issue #12667). Also
-	 * called after each assistant message and each auto-compaction so long
+	 * called after each assistant message and each compaction so long
 	 * prompts don't leave ACP clients meter-blind for hours; the schema allows
 	 * the notification mid-prompt and the end-of-turn send stays as-is.
 	 * `_meta.omp.usingSubscription` mirrors the TUI's `S`/`(sub)` billing mark:
@@ -3475,13 +3516,13 @@ export class AcpAgent implements Agent {
 	 */
 	async #emitUsageUpdate(
 		record: ManagedSessionRecord,
-		promptTurn: PromptTurnState,
+		promptTurn: PromptTurnState | undefined,
 		usageSnapshot?: ContextUsage,
 	): Promise<void> {
 		const contextUsage = usageSnapshot ?? record.session.getContextUsage();
 		if (!contextUsage) return;
 		const cost = await this.#sessionTreeCost(record);
-		if (!this.#canDeliver(record, promptTurn)) return;
+		if (promptTurn && !this.#canDeliver(record, promptTurn)) return;
 		const model = record.session.model;
 		const usingSubscription = model ? record.session.modelRegistry.isUsingSubscription(model) : false;
 		const contextMarkers = this.#contextMarkers(record, contextUsage.contextWindow);
@@ -4004,7 +4045,7 @@ export class AcpAgent implements Agent {
 		// Before the session is known to the client, the first usage_update carries them instead.
 		record.contextMarkersUnsubscribe ??= extensionRunner.onContextMarkersChanged(() => {
 			if (!record.lifetimeUpdatesReady) return;
-			this.#emitUsageUpdate(record).catch((error: unknown) => {
+			this.#emitUsageUpdate(record, undefined).catch((error: unknown) => {
 				logger.warn("ACP usage_update after a context marker change failed", {
 					acpSessionId: record.protocolSessionId,
 					error,
