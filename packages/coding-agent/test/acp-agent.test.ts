@@ -2474,7 +2474,7 @@ describe("ACP agent", () => {
 		});
 
 		/** A session with compactable history whose `compactor` tool starts `/compact` from inside its turn. */
-		async function compactingSession(cwd: string) {
+		async function compactingSession(cwd: string, autoContinue = false) {
 			const sessionManager = SessionManager.inMemory(cwd);
 			sessionManager.appendMessage({ role: "user", content: "first turn", timestamp: Date.now() });
 			sessionManager.appendMessage(makeAssistantMessage("previous answer ".repeat(200)));
@@ -2507,7 +2507,7 @@ describe("ACP agent", () => {
 						{ content: ["Final answer."] },
 					],
 					sessionManager,
-					settings: { "compaction.keepRecentTokens": 1, "compaction.autoContinue": false },
+					settings: { "compaction.keepRecentTokens": 1, "compaction.autoContinue": autoContinue },
 					tools: [compactor],
 					config: { toolRegistry: new Map([[compactor.name, compactor]]) },
 				},
@@ -2541,6 +2541,36 @@ describe("ACP agent", () => {
 					summary: [{ type: "text", text: "compacted summary" }],
 					_meta: { contextCompaction: { version: 1, trigger: "manual" } },
 				});
+			} finally {
+				await close();
+			}
+		});
+
+		it("reports the post-compaction context size right after a manual compaction", async () => {
+			const cwd = harnessDir().path();
+			// Auto-continue resumes the run after the compaction: the gauge must not wait for its reply.
+			const session = await compactingSession(cwd, true);
+			const nextAfterCompaction = Promise.withResolvers<SessionUpdate>();
+			let compacted = false;
+			const { client, sessionId, updates, close } = await connect(
+				session,
+				cwd,
+				{ session: { compaction: {} } },
+				update => {
+					if (update.sessionUpdate === "compaction_update" && update.status === "completed") compacted = true;
+					else if (compacted) nextAfterCompaction.resolve(update);
+				},
+			);
+			try {
+				await client.prompt({ sessionId, prompt: [{ type: "text", text: "Compact now." }] });
+				const usage = await nextAfterCompaction.promise;
+				expect(usage.sessionUpdate).toBe("usage_update");
+				const completed = updates.find(
+					(update): update is UpdateOf<"compaction_update"> =>
+						update.sessionUpdate === "compaction_update" && update.status === "completed",
+				);
+				const meta = completed?._meta?.contextCompaction as { postTokens: number };
+				expect((usage as UpdateOf<"usage_update">).used).toBe(meta.postTokens);
 			} finally {
 				await close();
 			}
