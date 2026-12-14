@@ -4,8 +4,8 @@ Tandem installs `@oh-my-pi/pi-coding-agent` (ACP agent id `omp`) from this
 branch (`tandem` on https://github.com/aiguy110/oh-my-pi) to carry upstream ACP
 PRs that are not merged yet.
 
-- Baseline: `upstream` at `f8e5b80af1` (the 19.6.0 release commit, tag
-  `v19.6.0`), so the published 19.4.1 natives addon matches the tree.
+- Baseline: `upstream` at `5ab17fa19e` (the 19.6.1 release commit, tag
+  `v19.6.1`), so the published 19.4.1 natives addon matches the tree.
 - Package name is unchanged (`@oh-my-pi/pi-coding-agent`); the entry point is
   `packages/coding-agent/src/cli.ts`.
 
@@ -97,9 +97,12 @@ Tandem-only commits (never upstream):
 
 ## Upstream coverage
 
-As of 19.4.1 none of the carried PRs is merged and upstream has no equivalent
-ACP changes. #15043 and #21517 are still open; #12716, #14472 and #14797 were closed
-unmerged by upstream's stale bot (branches kept). Per-release notes on what
+As of 19.6.1 only #21517 is merged (since 19.4.2); its carried commit is now
+just the Unreleased changelog note. #15043 is still open and is the only PR
+whose merge would retire part of the fork; #12716, #14472 and #14797 were closed
+unmerged by upstream's stale bot (branches kept), and the Tandem-only commits
+above have no upstream equivalent, so retiring the fork also needs those
+proposed and merged. Per-release notes on what
 each upstream release changed under the carried commits, and how conflicts
 were resolved, are in `FORK-HISTORY.md`.
 

@@ -290,3 +290,5 @@ type-checked. A new `toAcpContent` helper there maps a video block to its
 preview image, or to a text note naming the source path when it has none;
 text, image and audio pass through. The fix is folded into that commit. No
 carried PR is covered by upstream.
+
+19.6.1 rebased cleanly with no conflicts.
