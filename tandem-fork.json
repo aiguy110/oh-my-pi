@@ -1,12 +1,11 @@
 {
   "schema": 1,
   "upstreamPackage": "@oh-my-pi/pi-coding-agent",
-  "upstreamVersion": "19.6.0",
+  "upstreamVersion": "19.6.1",
   "upstreamRepo": "https://github.com/can1357/oh-my-pi",
-  "reason": "Carries ACP changes for mid-turn usage updates, per-command permission grants, resumed MCP routes, interactive subagent sessions, read-only Collab hosting, tool-call intents, and client system prompt appends",
+  "reason": "Carries ACP changes for mid-turn usage updates, per-command permission grants, resumed MCP routes, interactive subagent sessions, read-only Collab hosting, tool-call intents, client system prompt appends, subscription billing flags, and context gauge markers",
   "upstreamPrs": [
-    15043,
-    21517
+    15043
   ],
   "packageDir": "packages/coding-agent",
   "buildScript": "tandem:build"
