@@ -30,6 +30,12 @@ PRs that are not merged yet.
   speculative-summary thresholds (the points the TUI gauge marks) plus markers
   extensions set with the new `pi.setContextMarkers()`. A marker change sends a
   fresh `usage_update`. Offerable upstream; not yet proposed.
+- `fix(acp): send usage_update as soon as any compaction ends` extends #12716
+  from auto-compactions to manual ones (`/compact`, an extension's
+  `ctx.compact()` such as the self-compact plugin), sent from the session
+  lifetime subscription right after the compaction's own notification, so the
+  client's gauge drops before an auto-continued run's first reply. Offerable
+  upstream with #12716.
 
 Tandem-only commits (never upstream):
 
