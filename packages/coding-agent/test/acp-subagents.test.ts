@@ -244,7 +244,10 @@ describe("AcpSubagentStreams", () => {
 			displayName: "Isolated",
 			kind: "sub",
 			parentId: ROOT_AGENT_ID,
-			session: { sessionManager: { getCwd: () => "/worktrees/isolated" } } as unknown as AgentSession,
+			session: {
+				sessionManager: { getCwd: () => "/worktrees/isolated" },
+				baseSystemPrompt: [],
+			} as unknown as AgentSession,
 		});
 		registerAgent("Detached", ROOT_AGENT_ID);
 		for (const id of ["Isolated", "Detached"]) {
@@ -601,7 +604,7 @@ describe("ACP prompts, cancels and parent hand-offs for subagent sessions", () =
 		onPrompt: () => void;
 	}
 
-	function fakeChild(status: "running" | "idle"): FakeChild {
+	function fakeChild(status: "running" | "idle", baseSystemPrompt: string[] = []): FakeChild {
 		const child: FakeChild = {
 			prompts: [],
 			aborts: [],
@@ -615,6 +618,7 @@ describe("ACP prompts, cancels and parent hand-offs for subagent sessions", () =
 				return child.streaming;
 			},
 			sessionManager: { getCwd: () => "/work" },
+			baseSystemPrompt,
 			prompt: async (text: string, options?: PromptOptions) => {
 				child.prompts.push({ text, options });
 				child.prompted.resolve();
@@ -722,6 +726,19 @@ describe("ACP prompts, cancels and parent hand-offs for subagent sessions", () =
 		expect(notes[0]!.message).toMatchObject({ customType: ACP_SUBAGENT_USER_TURN_MESSAGE_TYPE, display: false });
 		expect(notes[0]!.message.content).toContain("Which tests are flaky?");
 		expect(notes[0]!.message.content).toContain("Three flaky tests, all in net/");
+	});
+
+	it("sends the child's per-spawn system prompt block once, when its session first emits", async () => {
+		fakeChild("running", ["Shared project prompt", "⁂ Role\nScout\n\n⁂ Context\n# Goal\nFind flakes"]);
+		expect(subagentUpdates().some(u => "spawnPrompt" in (u._meta?.omp as object))).toBe(false);
+		emitTurn("first");
+		emitTurn("second");
+		await setImmediate();
+		const spawnPrompts = subagentUpdates().flatMap(u => {
+			const omp = u._meta?.omp as { spawnPrompt?: string };
+			return omp.spawnPrompt === undefined ? [] : [omp.spawnPrompt];
+		});
+		expect(spawnPrompts).toEqual(["⁂ Role\nScout\n\n⁂ Context\n# Goal\nFind flakes"]);
 	});
 
 	it("steers a running child within its current run and answers once that run ends", async () => {

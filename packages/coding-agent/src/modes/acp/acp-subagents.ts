@@ -12,7 +12,7 @@ import userTurnNoteTemplate from "../../prompts/system/acp-subagent-user-turn.md
 import { AgentLifecycleManager } from "../../registry/agent-lifecycle";
 import { type AgentRef, AgentRegistry, isResumable, type RegistryEvent } from "../../registry/agent-registry";
 import { AgentSession, type AgentSessionEvent } from "../../session/agent-session";
-import type { AgentSessionHandle } from "../../session/agent-session-handle";
+import { type AgentSessionHandle, isLocalAgentSession } from "../../session/agent-session-handle";
 import { BlobStore, resolveImageDataSync } from "../../session/blob-store";
 import { escapeHarnessTags } from "../../session/harness-tags";
 import { isSilentAbort, USER_INTERRUPT_LABEL } from "../../session/messages";
@@ -123,6 +123,8 @@ interface ChildStream extends AcpLiveMessageState {
 	settledMessageTimestamps: Set<number>;
 	/** The child session's own cwd (its worktree for isolated runs), read from its registry ref. */
 	cwd: string | undefined;
+	/** Whether the child's spawn prompt was sent (see {@link AcpSubagentStreams.#sendSpawnPrompt}). */
+	spawnPromptSent: boolean;
 	/** Capabilities last advertised in `_meta.omp`. */
 	capabilities: AcpSubagentCapabilities;
 	/** Client prompts waiting for this child's current turn to end. */
@@ -430,6 +432,7 @@ export class AcpSubagentStreams {
 			turnErrorEmitted: false,
 			settledMessageTimestamps: new Set(),
 			cwd: undefined,
+			spawnPromptSent: false,
 			liveMessageId: undefined,
 			liveMessageProgress: undefined,
 			capabilities: { canPrompt: false, canCancel: false },
@@ -451,8 +454,24 @@ export class AcpSubagentStreams {
 		const child = this.#children.get(payload.id);
 		if (!child) return;
 		// The session is attached to the ref once constructed, before it emits events.
-		child.cwd ??= AgentRegistry.global().get(payload.id)?.session?.sessionManager.getCwd();
+		const session = AgentRegistry.global().get(payload.id)?.session;
+		child.cwd ??= session?.sessionManager.getCwd();
+		if (session && !child.spawnPromptSent) this.#sendSpawnPrompt(child, session);
 		for (const notification of this.#mapChildEvent(child, payload.event)) this.#deliver(notification);
+	}
+
+	/**
+	 * Send the per-spawn block of the child's system prompt (Role, Context, Plan, Coop, Completion
+	 * from `subagent-system-prompt.md`) once, as `_meta.omp.spawnPrompt`, so a client can show what
+	 * the child was given beyond its assignment, notably the parent's shared `context`. The task
+	 * executor appends that block after the default blocks the child shares with its parent, so it is
+	 * the session's last base block.
+	 */
+	#sendSpawnPrompt(child: ChildStream, session: AgentSessionHandle): void {
+		child.spawnPromptSent = true;
+		if (!isLocalAgentSession(session)) return;
+		const spawnPrompt = session.baseSystemPrompt.at(-1);
+		if (spawnPrompt) this.#sendUpdate(child, {}, { spawnPrompt });
 	}
 
 	#mapChildEvent(child: ChildStream, event: AgentSessionEvent): SessionNotification[] {
@@ -705,7 +724,11 @@ export class AcpSubagentStreams {
 	}
 
 	/** Every `subagent_update` carries the child's current capabilities in `_meta.omp`. */
-	#sendUpdate(child: ChildStream, patch: { title?: string; description?: string; state?: SubagentWorkState }): void {
+	#sendUpdate(
+		child: ChildStream,
+		patch: { title?: string; description?: string; state?: SubagentWorkState },
+		extra?: { spawnPrompt: string },
+	): void {
 		child.capabilities = this.#capabilities(child);
 		this.#deliver({
 			sessionId: child.parentSessionId,
@@ -713,7 +736,7 @@ export class AcpSubagentStreams {
 				sessionUpdate: "subagent_update",
 				sessionId: child.sessionId,
 				...patch,
-				_meta: { omp: { ...child.capabilities } },
+				_meta: { omp: { ...child.capabilities, ...extra } },
 			},
 		});
 	}
