@@ -2843,6 +2843,7 @@ describe("ACP agent", () => {
 		const childAborts: unknown[] = [];
 		const child = {
 			isStreaming: true,
+			baseSystemPrompt: [] as string[],
 			sessionManager: { getCwd: () => harness.cwdA },
 			prompt: async (text: string) => {
 				prompted.resolve(text);

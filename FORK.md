@@ -75,6 +75,11 @@ Tandem-only commits (never upstream):
   re-sent whenever either flag changes. A child is promptable when its
   session is live or its transcript is resumable, and cancellable while
   it runs with a live session.
+- Once per child stream, when the child's local session first emits,
+  `_meta.omp.spawnPrompt` carries the per-spawn block of its system prompt
+  (`subagent-system-prompt.md`: Role, Context, Plan, Coop, Completion), so a
+  client can show what the parent's `task` call gave the child beyond its
+  assignment.
 - `session/prompt` with a child id steers a running child at its next step
   boundary without interrupting it, or starts a new turn with an idle child
   (reviving it when parked). The response follows the child's idle
