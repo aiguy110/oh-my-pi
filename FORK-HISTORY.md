@@ -292,3 +292,35 @@ text, image and audio pass through. The fix is folded into that commit. No
 carried PR is covered by upstream.
 
 19.6.1 rebased cleanly with no conflicts.
+
+19.7.0 hit conflicts in `modes/acp/acp-agent.ts` and `session/`. Upstream
+dropped the per-record `promptEventChain`: `#trackPromptEvent` now keeps the
+handlers on `PromptTurnState.promptEventHandlers`, runs them concurrently, and
+lets the one `settlementHandler` that owns `agent_end` drain the rest before
+settling. In #12716, the fork's `usageSnapshot` (sampled at event arrival) is
+kept and passed to `#handlePromptEvent`, and `#emitUsageUpdate` takes the turn
+and checks `#canDeliver`. The arrival-ordered chain and `endedToolCallIds` are
+gone, since concurrent handlers register tool calls synchronously. To keep
+usage figures in arrival order, `usage_update` sends now go through the new
+`#queueUsageUpdate`, chained on `ManagedSessionRecord.usageTail` and behind the
+event's own handler; `#emitEndOfTurnUpdates` uses it too. The compaction
+commit's `#queueCompactionUsageUpdate` and `#deliverLifetimeNotification` used
+the removed chain, so they wait on the turn's in-flight handlers
+(`#queuedPromptEvents`) instead. `#promptWithSubagentMessage` passes
+`record.promptTurn` to `#waitForPromptEventHandlers`, and the context-marker
+`usage_update` passes no turn. In #14797, upstream replaced
+`SessionTools#refreshBaseSystemPrompt` and the held-roster logic with
+`proposeHeadRefresh`, and a head no request has sent now folds for free, so
+`absorbHeldRoster`, `resumePromptPending` and its `turn_start` subscription
+were dropped; the `onToolsChanged` callback still returns its promise. The
+resume test now waits on `refreshMCPTools` and passes. #15043's
+`dispatch()` in `#runClientTurn` took upstream's `#ownsSettlement` guard on
+rejection, and its `#disposeSessionRecord` keeps only `subagents.dispose()`.
+The subscription-billing commit kept both the `#canDeliver` check and the
+`usingSubscription` lookup. The fork's "settle the prompt after async
+follow-ups drain" commit was dropped: upstream's `settlementHandler` drain
+does the same, and the ordering change to
+`agent-session-async-delivery.test.ts` no longer holds. The spawn-prompt
+commit's child mock in the `acp-agent.test.ts` subagent test gained
+`baseSystemPrompt: []`, which `#sendSpawnPrompt` now reads. No carried PR is
+covered by upstream.
