@@ -40,8 +40,7 @@ PRs that are not merged yet.
 Tandem-only commits (never upstream):
 
 - `chore(tandem): record carried ACP PRs in Unreleased changelogs`
-- `fix(acp): settle the prompt after async follow-ups drain off the event chain`
-  and `test(acp): expect per-command allow_always grants with pattern policies`
+- `test(acp): expect per-command allow_always grants with pattern policies`
   — glue needed for the carried PRs to coexist.
 - `fix(acp): address subagent sessions by the advertised session handle` —
   glue for #15043 on 18.14.2: upstream #17517 lets the durable session change
