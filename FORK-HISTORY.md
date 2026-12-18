@@ -324,3 +324,9 @@ does the same, and the ordering change to
 commit's child mock in the `acp-agent.test.ts` subagent test gained
 `baseSystemPrompt: []`, which `#sendSpawnPrompt` now reads. No carried PR is
 covered by upstream.
+
+19.7.1 rebased cleanly with no conflicts.
+
+19.8.1 rebased cleanly with no conflicts.
+
+19.8.2 rebased cleanly with no conflicts.
