@@ -330,3 +330,25 @@ covered by upstream.
 19.8.1 rebased cleanly with no conflicts.
 
 19.8.2 rebased cleanly with no conflicts.
+
+19.8.3 hit conflicts in `packages/coding-agent/package.json` and
+`session/agent-session.ts`, plus a behavioral break. Upstream added a
+`gen:tool-views` script and appended it to `prepack`; the build commit keeps
+that `prepack` and adds `tandem:build` after it. In `modes/acp/acp-agent.ts`,
+upstream's `normalizePathForComparison` import sits beside the subagent
+commit's `Snowflake` import. Upstream replaced the `isStreaming` and
+`#clientPromptInFlightCount` test in `joinActiveTurn` with
+`#clientRunIsLive()` (the client prompt's own claim, `#clientRunClaimed`, and
+streaming). That test now refuses a steer into an agent-initiated run that the
+open ACP prompt forwards, so the "admit steers into agent-initiated runs"
+commit gained `#clientForwardedRunIsLive()` (streaming, no client prompt in
+flight, bridge reports `deferAgentInitiatedTurns === false`) and uses it in
+both the park-until-live check and the `requireActiveRun` admission check; the
+test-only commit that rewrote that line was reduced to its tests. The "steer
+resume a paused run" commit combines `#clientHeldPausedRun()` with these same
+checks. The fix is folded into the existing commits, with no new commit.
+`check:ts` reports 10 `@ts-expect-error`/TS2345 errors in `pi-ai` against
+untouched upstream files; plain `v19.8.3` reports the same 10. Running several
+focused ACP test files in one process hits an upstream
+`legacy-pi-ai-shim.ts` `streamSimple` import error that also reproduces on
+`v19.8.3`; each file passes alone. No carried PR is covered by upstream.
