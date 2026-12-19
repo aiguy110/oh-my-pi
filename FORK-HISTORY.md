@@ -330,3 +330,21 @@ covered by upstream.
 19.8.1 rebased cleanly with no conflicts.
 
 19.8.2 rebased cleanly with no conflicts.
+
+19.8.4 conflicted in three places. Upstream added `gen:tool-views` to
+`packages/coding-agent/package.json`'s `prepack`, so the `tandem:build` script
+from the natives-fetch commit was kept next to upstream's new `prepack`. In
+`acp-agent.ts`, upstream added `normalizePathForComparison` to the
+`@oh-my-pi/pi-utils` imports, and the subagent-session commit's `Snowflake`
+import now sits beside it. In `agent-session.ts`, upstream replaced the
+`isStreaming && #clientOwnsRun()` checks in `joinActiveTurn` and
+`#queueUserMessage` with `#clientRunIsLive()`. The fork's paused-run steer
+commit now combines it with `#clientHeldPausedRun()`: `!#clientRunIsSteerable() &&
+!#clientHeldPausedRun()` for the park-until-live gate, and
+`!(#clientRunIsSteerable() || #clientHeldPausedRun())` for `requireActiveRun`.
+Upstream's `#clientRunIsLive()` only counts a run the client prompt itself
+claimed, which refused steers into agent-initiated runs the bridge forwards
+under an open prompt (the `acp-agent.test.ts` steer test failed with
+`promptRequired`). The new `#clientRunIsSteerable()` adds back the streaming,
+bridge-held case and replaces `#clientRunIsLive()` in both gates. No carried PR
+is covered by upstream.
