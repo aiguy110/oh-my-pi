@@ -330,3 +330,22 @@ covered by upstream.
 19.8.1 rebased cleanly with no conflicts.
 
 19.8.2 rebased cleanly with no conflicts.
+
+19.8.6 (from 19.8.2) hit three conflicts. `packages/coding-agent/package.json`:
+upstream added a `gen:tool-views` script and appended it to `prepack`; the
+`build(tandem)` commit kept upstream's `prepack` and added `tandem:build`.
+`acp-agent.ts`: upstream's `normalizePathForComparison` import (used by
+`#assertMatchingCwd`) and #15043's `Snowflake` import were both kept. In
+`agent-session.ts`, upstream replaced the `isStreaming` checks in
+`joinActiveTurn` and `#queueUserMessage` with the claim-based
+`#clientRunIsLive()`, which the "agent-initiated runs" and "resume a paused
+run" commits had also edited. The merge uses `#clientRunIsLive()` there and
+adds `#clientHeldPausedRun()` for the paused-run case. `#clientRunIsLive()`
+now also holds for a streaming run with no client prompt in flight while the
+ACP bridge keeps `session/prompt` open (`deferAgentInitiatedTurns === false`),
+because the claim alone refused steers into agent-initiated runs
+(`acp-agent.test.ts` "injects a steer into an agent-initiated run"). That fix
+is folded into the "admit steers into agent-initiated runs" commit. No carried
+PR is covered by upstream. `bun run check:ts` reports nine unused
+`@ts-expect-error` errors (TS2578) in untouched upstream files; plain `v19.8.6`
+reports the same nine.
