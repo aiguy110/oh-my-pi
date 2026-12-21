@@ -346,6 +346,9 @@ ACP bridge keeps `session/prompt` open (`deferAgentInitiatedTurns === false`),
 because the claim alone refused steers into agent-initiated runs
 (`acp-agent.test.ts` "injects a steer into an agent-initiated run"). That fix
 is folded into the "admit steers into agent-initiated runs" commit. No carried
-PR is covered by upstream. `bun run check:ts` reports nine unused
-`@ts-expect-error` errors (TS2578) in untouched upstream files; plain `v19.8.6`
-reports the same nine.
+PR is covered by upstream. `bun run check:ts` reported nine unused
+`@ts-expect-error` errors (TS2578) in untouched upstream `prelude-definition.ts`
+files; plain `v19.8.6` reported the same nine. The cause was
+`.github/workflows/tandem-rebase.yml` installing `bun-version: latest` (1.5.0),
+whose `bun check` types `with { type: "text" }` imports differently; upstream CI
+pins 1.4.5, and the workflow now does too (separate `ci(tandem)` commit).
