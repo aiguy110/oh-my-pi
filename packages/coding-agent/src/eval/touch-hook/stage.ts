@@ -22,8 +22,11 @@ import * as path from "node:path";
 import { getAgentCacheDir } from "@oh-my-pi/pi-utils";
 import { stageRunnerFiles } from "../runner-cache";
 import PYHOOK from "./_omp_pyhook.py" with { type: "text" };
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import PRELOAD from "./_omp_preload.cjs" with { type: "text" };
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import TRACKER from "./_omp_touch.cjs" with { type: "text" };
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import WORKER from "./_omp_touch_worker.cjs" with { type: "text" };
 import SITECUSTOMIZE from "./sitecustomize.py" with { type: "text" };
 import { TOUCH_PRELOAD, TOUCH_TRACKER, TOUCH_WORKER } from "./env";

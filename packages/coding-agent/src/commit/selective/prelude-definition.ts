@@ -13,6 +13,7 @@ import { cfgCommitEnabled } from "../../tools/settings";
 import { commitSelection } from "./apply";
 import { createDraft, type Draft, type ScopeSpec } from "./draft";
 import { ChangeJournal } from "./journal";
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import commitJavascript from "./prelude.js" with { type: "text" };
 import commitPython from "./prelude.py" with { type: "text" };
 import { formatPatchPreview } from "./preview";

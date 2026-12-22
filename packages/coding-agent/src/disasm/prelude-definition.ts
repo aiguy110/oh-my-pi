@@ -13,6 +13,7 @@ import { clampTimeout } from "../tools/tool-timeouts";
 import { cfgDisasmBackend } from "./active";
 import { DISASM_BACKEND_IDS, DISASM_BACKENDS, type DisasmBackendId, databaseOwner } from "./backend";
 import { acquireDatabase, type DisasmDatabase, findDatabaseHandle, findOpenDatabase, listDatabases } from "./client";
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import dsmJavascript from "./prelude.js" with { type: "text" };
 import dsmPython from "./prelude.py" with { type: "text" };
 import { parseDatabaseHandle } from "./protocol";

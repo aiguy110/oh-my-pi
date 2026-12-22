@@ -21,6 +21,7 @@ import {
 	archiveSessions,
 } from "./archive";
 import { archiveTranscript } from "./transcript";
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import archiveJavascript from "./prelude.js" with { type: "text" };
 import archivePython from "./prelude.py" with { type: "text" };
 

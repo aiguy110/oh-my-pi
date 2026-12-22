@@ -1,5 +1,6 @@
 import computerCoreDescription from "../../prompts/tools/computer-core.md" with { type: "text" };
 import computerDescription from "../../prompts/tools/computer.md" with { type: "text" };
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import computerJavascript from "./prelude.js" with { type: "text" };
 import computerPython from "./prelude.py" with { type: "text" };
 import { withPreludeArguments } from "../prelude-arguments";

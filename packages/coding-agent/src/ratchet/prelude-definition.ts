@@ -8,6 +8,7 @@ import type { EvalPreludeContext, HostEvalPreludeDefinition } from "../eval/prel
 import { cfgRatchetEnabled } from "../tools/settings";
 import ratchetDocumentation from "../prompts/tools/ratchet.md" with { type: "text" };
 import type { ToolSession } from "../tools";
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import ratchetJavascript from "./prelude.js" with { type: "text" };
 import ratchetPython from "./prelude.py" with { type: "text" };
 import {
