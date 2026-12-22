@@ -10,6 +10,7 @@ import type { ToolSession } from "../../sdk";
 import { redactUrlForLog } from "../../utils/redact-url";
 import { isActEnabled } from "../act/decide";
 import { withPreludeArguments } from "../prelude-arguments";
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import browserJavascript from "./prelude.js" with { type: "text" };
 import browserPython from "./prelude.py" with { type: "text" };
 import type { BrowserKind } from "./registry";

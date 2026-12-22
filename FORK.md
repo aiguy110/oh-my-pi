@@ -61,6 +61,10 @@ Tandem-only commits (never upstream):
   and `.github/tandem-rebase-agent.md` (see Rebasing below), plus the
   `Tandem fork` section of `AGENTS.md` (see Local checkouts below).
 
+- `build(tandem): keep text imports type-checking under Bun 1.4.5` —
+  `@ts-ignore` on upstream's JavaScript text imports; droppable once rebases
+  run on upstream's `.bun-version` (1.5.0).
+
 - `feat(acp): let clients prompt, cancel and hand off subagent sessions` —
   Tandem's interactive extension of #15043 (see below). Not yet proposed
   upstream.

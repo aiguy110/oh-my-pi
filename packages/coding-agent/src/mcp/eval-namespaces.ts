@@ -35,6 +35,7 @@ import {
 import namespaceDocs from "../prompts/tools/mcp-namespace.md" with { type: "text" };
 import namespaceGroupDocs from "../prompts/tools/mcp-namespace-group.md" with { type: "text" };
 import namespaceHint from "../prompts/tools/mcp-namespace-hint.md" with { type: "text" };
+// @ts-ignore Bun < 1.5.0 types this text import as a module; 1.5.0 accepts it.
 import namespaceJavascript from "./eval-namespace.js" with { type: "text" };
 import namespacePython from "./eval-namespace.py" with { type: "text" };
 import type { MCPManagerApi } from "./manager";
