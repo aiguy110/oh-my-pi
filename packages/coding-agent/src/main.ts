@@ -217,8 +217,13 @@ import { canSpawnAtDepth } from "./task/types";
 import { cfgSkillsIncludeSkills } from "./extensibility/settings";
 import { cfgWorkspaceAdditionalDirectories } from "./session/context-settings";
 import { ensureTheme, getTerminalAppearance, initTheme, stopThemeWatcher } from "./ui/theme/service";
+import type { AcpUsageSource } from "./modes/acp/acp-quota";
 
-type RunAcpMode = (createSession: AcpSessionFactory) => Promise<never>;
+type RunAcpMode = (
+	createSession: AcpSessionFactory,
+	initialSession: undefined,
+	usageSource: AcpUsageSource,
+) => Promise<never>;
 
 type SessionPicker = (
 	sessions: SessionInfo[],
@@ -2350,7 +2355,16 @@ export async function runRootCommand(
 			stopStartupWatchdog();
 			// Stop recording spans, or every later session appends to the timing tree for the server's life.
 			logger.endTiming();
-			await runAcpMode(createAcpSession);
+			await runAcpMode(createAcpSession, undefined, {
+				settings: settingsInstance,
+				modelRegistry,
+				fetchUsageReports: (signal, background) =>
+					authStorage.usage.reports({
+						baseUrlResolver: provider => modelRegistry.getProviderBaseUrl?.(provider),
+						background,
+						signal,
+					}),
+			});
 			return;
 		}
 

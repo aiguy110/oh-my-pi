@@ -1,7 +1,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { AgentBusyError, type AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, Model, UsageReport } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { stripRawHttpRequestDiagnostics } from "@oh-my-pi/pi-ai/utils/http-inspector";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
@@ -96,7 +96,15 @@ import {
 	computeSessionContextBreakdownWithSavings,
 	getSessionCompactionThresholdTokens,
 } from "../../session/context-usage-runtime";
+import { usageRefreshIntervalMs } from "../../config/model-settings";
 import { requestUsageReports } from "../../slash-commands/helpers/usage-report";
+import {
+	type AcpUsageSource,
+	QUOTA_STATUS_METHOD,
+	QUOTA_STATUS_UPDATE_METHOD,
+	type QuotaSnapshot,
+	toQuotaSnapshot,
+} from "./acp-quota";
 import { escapeHarnessTags } from "../../session/harness-tags";
 import { BlobStore, resolveImageDataSync } from "../../session/blob-store";
 import { isSilentAbort, USER_INTERRUPT_LABEL } from "../../session/messages";
@@ -1159,6 +1167,12 @@ export class AcpAgent implements Agent {
 	#connection: AgentSideConnection;
 	#initialSession: AgentSession | undefined;
 	#createSession: CreateAcpSession;
+	/** Account usage for the quota methods; without one, `quota` is not advertised. */
+	#usageSource: AcpUsageSource | undefined;
+	/** The quota read in progress. Sharing it keeps an answer from being older than a pushed snapshot. */
+	#quotaRead: Promise<QuotaSnapshot> | undefined;
+	/** The last quota snapshot the client got, serialized. */
+	#sentQuota: string | undefined;
 	#sessions = new Map<string, ManagedSessionRecord>();
 	/** Tail of the queued operations per lock key ({@link AcpAgent.#serialize}). */
 	#operations = new Map<string, Promise<void>>();
@@ -1168,8 +1182,14 @@ export class AcpAgent implements Agent {
 	#cancelCleanupTimeoutMs = ACP_CANCEL_CLEANUP_TIMEOUT_MS;
 	#blobs = new BlobStore(getBlobsDir());
 
-	constructor(connection: AgentSideConnection, createSession: CreateAcpSession, initialSession?: AgentSession) {
+	constructor(
+		connection: AgentSideConnection,
+		createSession: CreateAcpSession,
+		initialSession?: AgentSession,
+		usageSource?: AcpUsageSource,
+	) {
 		this.#connection = connection;
+		this.#usageSource = usageSource;
 		this.#initialSession = initialSession;
 		this.#createSession = createSession;
 	}
@@ -1222,6 +1242,7 @@ export class AcpAgent implements Agent {
 					close: {},
 					title: {},
 				},
+				...(this.#usageSource ? { quota: {} } : {}),
 			},
 			// Top-level `_meta` (sibling of `agentCapabilities`) is where
 			// claude-agent-acp and codex-acp advertise steering; clients such as
@@ -2017,6 +2038,11 @@ export class AcpAgent implements Agent {
 				const sorted = sessions.sort((l, r) => r.modified.getTime() - l.modified.getTime()).slice(0, limit);
 				return { sessions: sorted.map(s => this.#toSessionInfo(s)) };
 			}
+			case QUOTA_STATUS_METHOD: {
+				const source = this.#usageSource;
+				if (!source) throw RequestError.methodNotFound(method);
+				return { ...(await this.#readQuota(() => requestUsageReports(source))) };
+			}
 			case "_omp/usage": {
 				const [firstRecord] = this.#sessions.values();
 				const target = firstRecord?.session ?? this.#initialSession;
@@ -2200,6 +2226,37 @@ export class AcpAgent implements Agent {
 		if (!claimed) {
 			if (record.promptTurn) await this.#waitForPromptEventHandlers(record.promptTurn);
 			this.#finishPrompt(record, { stopReason: "end_turn" });
+		}
+	}
+
+	/** Reads the account quota, joining a read already in progress. */
+	#readQuota(fetch: () => Promise<UsageReport[] | null>): Promise<QuotaSnapshot> {
+		this.#quotaRead ??= fetch()
+			.then(reports => {
+				const snapshot = toQuotaSnapshot(reports ?? []);
+				this.#sentQuota = JSON.stringify(snapshot);
+				return snapshot;
+			})
+			.finally(() => {
+				this.#quotaRead = undefined;
+			});
+		return this.#quotaRead;
+	}
+
+	/**
+	 * Pushes `quota/status_update` when a turn moved the account quota. Reads through omp's usage
+	 * cache, so it reaches the provider no more often than `usage.refreshInterval` allows.
+	 */
+	async #pushQuotaIfChanged(): Promise<void> {
+		const source = this.#usageSource;
+		if (!source || this.#quotaRead || usageRefreshIntervalMs(source.settings) === null) return;
+		const previous = this.#sentQuota;
+		try {
+			const snapshot = await this.#readQuota(() => source.fetchUsageReports(undefined, true));
+			if (JSON.stringify(snapshot) === previous || this.#connection.signal.aborted) return;
+			await this.#connection.extNotification(QUOTA_STATUS_UPDATE_METHOD, { ...snapshot });
+		} catch (error) {
+			logger.warn("ACP quota update failed", { error });
 		}
 	}
 
@@ -2959,6 +3016,7 @@ export class AcpAgent implements Agent {
 			return;
 		}
 		promptTurn.settled = true;
+		void this.#pushQuotaIfChanged();
 		promptTurn.unsubscribe?.();
 		record.displayTerminals?.closeAll();
 		record.openToolCallIds.clear();
