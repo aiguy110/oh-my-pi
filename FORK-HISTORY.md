@@ -352,3 +352,57 @@ files; plain `v19.8.6` reported the same nine. The cause was
 `.github/workflows/tandem-rebase.yml` installing `bun-version: latest` (1.5.0),
 whose `bun check` types `with { type: "text" }` imports differently; upstream CI
 pins 1.4.5, and the workflow now does too (separate `ci(tandem)` commit).
+
+19.8.8 (from 19.8.6) hit three conflicts. In `acp-event-mapper.ts`, upstream
+added a `message_end` branch that renders displayed custom messages with
+`buildUserMessageChunks` and a `todo_updated` case where #15043 had added its
+`message_end` IRC branch and `irc_message` case. Both are kept: with
+`sessionMessages`, an `irc:incoming` record maps through
+`mapIncomingAgentMessage` first (as replay does), and any other displayed custom
+message falls through to upstream's chunks. #15043's `acp-agent.ts` import
+conflict keeps `buildUserMessageChunks` and
+`clearLiveAssistantMessageAfterEvent`; the Yolo commit's keeps upstream's
+`ACP_HOST_FEATURES` beside `ACP_YOLO_MODE_ID`; the subagent-driving commit's
+`acp-event-mapper.ts` import keeps `ContentBlock` and `PromptResponse`.
+`bun run check:ts` then reported TS7016 on text imports of JavaScript files:
+upstream moved `.bun-version` to 1.5.0 and removed their `@ts-expect-error`
+lines, while the workflow still installed 1.4.5. A new commit,
+`build(tandem): keep text imports type-checking under Bun 1.4.5`, adds
+`@ts-ignore` (accepted by both versions) to the `prelude-definition.ts` files,
+`eval/touch-hook/stage.ts` and `mcp/eval-namespaces.ts`; it can be dropped once
+rebases run on 1.5.0. The `ci(tandem)` pin commit now reads `.bun-version`
+instead of naming a version. No carried PR is covered by upstream.
+
+19.8.10 (from 19.8.9) hit two conflicts. Upstream moved ACP bash into omp's
+embedded shell, adding `AcpDisplayTerminals` (`acp-display-terminals.ts`) for
+live terminal cards and removing the client `createTerminal` bridge along with
+the mapper's `terminalId` content. In #15043, `#createManagedSessionRecord`'s
+caller in `acp-agent.ts` now sets `record.displayTerminals` and then
+`record.subagents`, the import from `acp-event-mapper` keeps upstream's
+`displayedNoteContent` beside `clearLiveAssistantMessageAfterEvent`, and
+`acp-event-mapper.ts` keeps both upstream's async-result imports and
+`recoverConflictUriPrefix`. In `acp-event-mapper.test.ts`, the "avoid
+duplicating structured tool output" commit keeps its two structured-text rows
+in an `it.each` that replaces upstream's single plain-string test; the two
+`terminalId` rows it had carried along are gone with upstream's support for
+them. No carried PR is covered by upstream.
+
+19.8.11 rebased cleanly with no conflicts.
+
+19.8.12 rebased cleanly with no conflicts.
+
+19.8.14 rebased cleanly with no conflicts.
+
+19.8.15 (from 19.8.14) hit two conflicts. In `agent-session-acp-permission.test.ts`,
+upstream added stale-approval tests (a session or cwd change now discards a
+pending approval) where #14472 had added its per-command tests; both are kept.
+Upstream's in-place extension reload (`/reload`, #15774) rewrote
+`extensions/loader.ts` around a rebindable `binding.runtime`, which conflicted
+with the "context gauge markers" commit: `bindFactory`/`ExtensionEventBus` and
+the marker helpers are both kept, and `setContextMarkers` notifies through the
+new `#runtime` getter so a reloaded extension reaches the live session's
+listeners. A reload also swaps extensions, and their markers, without calling
+`setContextMarkers`, so `ExtensionRunner.onContextMarkersChanged` now also fires
+on `onSuspensionChange` (upstream raises it after a reload); `acp-agent.test.ts`
+covers it. Both fixes are folded into that commit. No carried PR is covered by
+upstream.

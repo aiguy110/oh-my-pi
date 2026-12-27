@@ -4,8 +4,8 @@ Tandem installs `@oh-my-pi/pi-coding-agent` (ACP agent id `omp`) from this
 branch (`tandem` on https://github.com/aiguy110/oh-my-pi) to carry upstream ACP
 PRs that are not merged yet.
 
-- Baseline: `upstream` at `e3b95344b3` (the 19.8.2 release commit, tag
-  `v19.8.2`), so the published 19.4.1 natives addon matches the tree.
+- Baseline: `upstream` at `104132af44` (the 19.8.15 release commit, tag
+  `v19.8.15`), so the natives addon published for that version matches the tree.
 - Package name is unchanged (`@oh-my-pi/pi-coding-agent`); the entry point is
   `packages/coding-agent/src/cli.ts`.
 
@@ -28,8 +28,8 @@ PRs that are not merged yet.
 - `feat(acp): list context gauge markers on usage_update` adds
   `_meta.omp.contextMarkers` to every `usage_update`: omp's auto-compact and
   speculative-summary thresholds (the points the TUI gauge marks) plus markers
-  extensions set with the new `pi.setContextMarkers()`. A marker change sends a
-  fresh `usage_update`. Offerable upstream; not yet proposed.
+  extensions set with the new `pi.setContextMarkers()`. A marker change, including
+  one from an extension reload or suspension, sends a fresh `usage_update`. Offerable upstream; not yet proposed.
 - `fix(acp): send usage_update as soon as any compaction ends` extends #12716
   from auto-compactions to manual ones (`/compact`, an extension's
   `ctx.compact()` such as the self-compact plugin), sent from the session
@@ -111,7 +111,7 @@ Tandem-only commits (never upstream):
 
 ## Upstream coverage
 
-As of 19.6.1 only #21517 is merged (since 19.4.2); its carried commit is now
+As of 19.8.15 only #21517 is merged (since 19.4.2); its carried commit is now
 just the Unreleased changelog note. #15043 is still open and is the only PR
 whose merge would retire part of the fork; #12716, #14472 and #14797 were closed
 unmerged by upstream's stale bot (branches kept), and the Tandem-only commits
