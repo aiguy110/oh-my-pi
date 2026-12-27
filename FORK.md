@@ -36,6 +36,12 @@ PRs that are not merged yet.
   lifetime subscription right after the compaction's own notification, so the
   client's gauge drops before an auto-continued run's first reply. Offerable
   upstream with #12716.
+- `feat(acp): report account quota over quota/status` implements ACP's draft
+  Quotas and Limits RFD (`src/modes/acp/acp-quota.ts`): the `quota` capability,
+  `quota/status` without a session, and `quota/status_update` after a turn that
+  changed the usage. Tandem reads every harness's quota this way. Prompts that hit
+  a limit keep their internal error instead of `-32003`. Offerable upstream; not
+  yet proposed.
 
 Tandem-only commits (never upstream):
 
