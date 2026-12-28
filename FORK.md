@@ -17,7 +17,6 @@ PRs that are not merged yet.
 | [#14472](https://github.com/can1357/oh-my-pi/pull/14472) | ACP `allow_always` bash grants keyed on the exact command bytes plus cwd |
 | [#14797](https://github.com/can1357/oh-my-pi/pull/14797) | Restore MCP tool routes before the first resumed ACP prompt |
 | [#15043](https://github.com/can1357/oh-my-pi/pull/15043) | Subagents exposed as ACP subagent sessions (`subagent_update`, `session_message`) |
-| [#21517](https://github.com/can1357/oh-my-pi/pull/21517) | Tool-call intent labels on ACP `tool_call` updates as `_meta.intent` |
 
 - `feat(acp): accept appended system prompts from ACP clients` adds `_meta.systemPrompt.append`
   for newly created and reopened sessions. Offerable upstream; not yet proposed.
@@ -45,7 +44,6 @@ PRs that are not merged yet.
 
 Tandem-only commits (never upstream):
 
-- `chore(tandem): record carried ACP PRs in Unreleased changelogs`
 - `test(acp): expect per-command allow_always grants with pattern policies`
   — glue needed for the carried PRs to coexist.
 - `fix(acp): address subagent sessions by the advertised session handle` —
@@ -77,6 +75,20 @@ Tandem-only commits (never upstream):
 
 - `feat(acp): host read-only Collab rooms` — ACP sessions publish a view link
   when `collab.autoStart` is `view`; Tandem retains control of the session.
+
+- `fix(acp): admit steers into agent-initiated runs; report compaction via
+  compaction_update` — `_session/steering` works during runs omp starts itself
+  (such as background job results) while a `session/prompt` is open. Clients
+  that advertise `clientCapabilities.session.compaction` get standard
+  `compaction_update` updates for automatic and manual compaction, and a tool
+  call that triggers compaction still shows its call and result.
+- `fix(acp): let a steer resume a run paused under an open prompt` —
+  `_session/steering` resumes a run paused on a background job or child agent
+  instead of failing with `promptRequired`.
+- `fix(tool-cli): bind @agent: references literally, not as @FILE` — tool
+  commands no longer read Tandem's `@agent:<host>/<agent>` references as files.
+- `fix(tui): let ←/→ move the cursor in a plugin's text setting` — in
+  `/settings` → Plugins, instead of switching tabs.
 
 ## Driving subagent sessions (Tandem extension of #15043)
 
@@ -117,8 +129,8 @@ Tandem-only commits (never upstream):
 
 ## Upstream coverage
 
-As of 19.8.15 only #21517 is merged (since 19.4.2); its carried commit is now
-just the Unreleased changelog note. #15043 is still open and is the only PR
+As of 19.8.15 only #21517 is merged (since 19.4.2), and the fork no longer
+carries a commit for it. #15043 is still open and is the only PR
 whose merge would retire part of the fork; #12716, #14472 and #14797 were closed
 unmerged by upstream's stale bot (branches kept), and the Tandem-only commits
 above have no upstream equivalent, so retiring the fork also needs those
@@ -136,7 +148,8 @@ the tag.
     bun scripts/tandem-rebase.ts [--version X.Y.Z] [--push] [--sync]
 
 The script reads the current baseline from `tandem-fork.json`, runs
-`git rebase --onto v<new> v<old>`, then verifies: `bun install
+`git rebase --onto v<new> v<old>`, then verifies: package changelogs identical
+to the tag, `bun install
 --frozen-lockfile`, `bun run tandem:build`, `bun run check:ts` (not
 `bun check`: the fork carries no Rust, and `check:rs` costs ~6 min), the
 focused tests, and `bun pm pack`. On success it records the new baseline
@@ -150,7 +163,10 @@ adopts the pushed tip on its next update check; `--sync` runs
 
 The history is one commit per carried PR (squashed; the original commit
 subjects are listed in each body), then the Tandem-only commits, then
-`tandem-fork: <ver>`. Fix a carried change by folding the fix into its commit
+`tandem-fork: <ver>`. Fork commits never edit
+`packages/*/CHANGELOG.md`: upstream archives old releases out of those files,
+and a rebase would keep the archived text as a fork change. Describe changes
+above instead. Fix a carried change by folding the fix into its commit
 (`git commit --fixup` plus `rebase -i --autosquash`), not with a new commit.
 
 Focused tests are the `*.test.ts` files the fork adds or changes relative to

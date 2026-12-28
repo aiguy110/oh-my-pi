@@ -406,3 +406,11 @@ listeners. A reload also swaps extensions, and their markers, without calling
 on `onSuspensionChange` (upstream raises it after a reload); `acp-agent.test.ts`
 covers it. Both fixes are folded into that commit. No carried PR is covered by
 upstream.
+
+After 19.8.15 the fork's edits to `packages/*/CHANGELOG.md` were removed from
+every carried commit. Upstream archives old releases out of those files, and
+each rebase had kept the archived sections as fork additions (about 2,560
+lines). `chore(tandem): record carried ACP PRs in Unreleased changelogs` and
+the #21517 commit held nothing else and are gone; their notes are in `FORK.md`.
+`scripts/tandem-rebase.ts` now stops when a package changelog differs from the
+tag.
