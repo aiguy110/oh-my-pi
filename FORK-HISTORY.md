@@ -414,3 +414,13 @@ lines). `chore(tandem): record carried ACP PRs in Unreleased changelogs` and
 the #21517 commit held nothing else and are gone; their notes are in `FORK.md`.
 `scripts/tandem-rebase.ts` now stops when a package changelog differs from the
 tag.
+
+19.8.16 (from 19.8.15) hit one conflict. Upstream made `getApprovalMode()`
+report the mode an ACP session enforces, moving the approval inputs out of the
+permission gate in `session-tools.ts` into a new `#resolveApproval`, where the
+Yolo commit had edited them inline. The fork keeps upstream's structure and
+passes `#acpYoloOverride ?? #autoApprove` to `resolveApprovalFromContext` inside
+`#resolveApproval`, so the gate and `getApprovalMode()` both follow the Yolo
+session mode. `isAcpYolo`/`setAcpYolo` sit beside `#isExplicitAutoApproveMode`
+as before. The fix is folded into the Yolo commit. No carried PR is covered by
+upstream.
