@@ -424,3 +424,15 @@ passes `#acpYoloOverride ?? #autoApprove` to `resolveApprovalFromContext` inside
 session mode. `isAcpYolo`/`setAcpYolo` sit beside `#isExplicitAutoApproveMode`
 as before. The fix is folded into the Yolo commit. No carried PR is covered by
 upstream.
+
+19.9.0 (100 commits) conflicted only in the read-only Collab-room commit, in
+`CollabHost.#buildState` (`collab/host.ts`). Upstream added `modelPresets`
+(`modelPresetsState`) to the state frame where the fork makes `contextUsage`
+fall back to `session.getContextUsage()` without a status line; the resolution
+keeps both. Upstream's new `Settings.onLayersChange` subscription in
+`CollabHost` needs only the session settings, so ACP rooms rebroadcast preset
+changes too. Upstream's other changes in carried files (yield-to-ask
+cancellation in `AgentSession`, idle-shake savings threshold in
+`SessionMaintenance`, subagent `compactionBoundaries` in `task/executor.ts`)
+merged cleanly. 19.9.0 changes nothing under `modes/acp` and covers no carried
+PR.
