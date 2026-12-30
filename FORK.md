@@ -17,6 +17,7 @@ PRs that are not merged yet.
 | [#14472](https://github.com/can1357/oh-my-pi/pull/14472) | ACP `allow_always` bash grants keyed on the exact command bytes plus cwd |
 | [#14797](https://github.com/can1357/oh-my-pi/pull/14797) | Restore MCP tool routes before the first resumed ACP prompt |
 | [#15043](https://github.com/can1357/oh-my-pi/pull/15043) | Subagents exposed as ACP subagent sessions (`subagent_update`, `session_message`) |
+| [#23331](https://github.com/can1357/oh-my-pi/pull/23331) | MCP servers on a 2025 handshake can elicit: `initialize` declares form elicitation and the server's `elicitation/create` reaches the calling session over the host tunnel (`omp/elicit`) |
 | [#25096](https://github.com/can1357/oh-my-pi/pull/25096) | ACP `$/cancel_request` for an `elicitation/create` omp stopped waiting for (timeout, abort) |
 
 - `feat(acp): accept appended system prompts from ACP clients` adds `_meta.systemPrompt.append`
