@@ -458,6 +458,24 @@ describe("callSessionTool", () => {
 		expect(ops).toEqual([EVAL_TIMEOUT_PAUSE_OP, EVAL_TIMEOUT_RESUME_OP, name]);
 	});
 
+	it("pauses the watchdog for an MCP tool only while its server asks the user", async () => {
+		const ops: string[] = [];
+		const tool = {
+			...createTool("mcp__stub_ask", async (...args: unknown[]) => {
+				const context = args[4] as AgentToolContext;
+				expect(ops).toEqual([]);
+				const release = context.awaitingVerdict?.();
+				expect(ops).toEqual([EVAL_TIMEOUT_PAUSE_OP]);
+				release?.();
+				return text("done");
+			}),
+			mcpServerName: "stub",
+		};
+		const session = { ...createSession([tool]), getToolContext: () => ({}) as AgentToolContext };
+		await callSessionTool(tool.name, {}, { session, emitStatus: event => ops.push(event.op) });
+		expect(ops.slice(0, 2)).toEqual([EVAL_TIMEOUT_PAUSE_OP, EVAL_TIMEOUT_RESUME_OP]);
+	});
+
 	it.each([
 		["checkpoint", "checkpoint", "cannot run through the eval bridge"],
 		["rewind", "rewind", "cannot run through the eval bridge"],

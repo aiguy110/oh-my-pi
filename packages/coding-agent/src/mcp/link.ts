@@ -35,7 +35,7 @@ import {
 	subscriptionIdOf,
 	withRequestMeta,
 } from "./protocol";
-import { isMCPTimeoutEnabled, type MCPRequestDeadline, resolveMCPRequestDeadline } from "./timeout";
+import { MCPDeadline, resolveMCPRequestDeadline } from "./timeout";
 import {
 	type JsonRpcError,
 	type MCPElicitHandler,
@@ -92,9 +92,13 @@ interface PendingRequest {
 	 * Puts a handshake-era server's `elicitation/create` to this request's user;
 	 * absent when the caller declared no elicitation.
 	 */
-	elicit?: MCPElicitHandler;
-	/** The caller's abort signal, so a form still open when the call is cancelled closes. */
-	signal?: AbortSignal;
+	asking?: {
+		elicit: MCPElicitHandler;
+		/** Stands still while the user is asked. */
+		deadline: MCPDeadline;
+		/** Aborts when the request is over, however it ended, so a form still open for it closes. */
+		over: AbortSignal;
+	};
 	/** The host acknowledged this `subscriptions/listen`: it is a stream now and has no deadline. */
 	acknowledged?: () => void;
 }
@@ -233,19 +237,16 @@ export class HostLink implements MCPTransport {
 		params?: Record<string, unknown>,
 		options?: MCPInputRequestOptions,
 	): Promise<T> {
-		const deadline = resolveMCPRequestDeadline(this.#timeout, method, params);
+		const deadline = options?.deadline ?? new MCPDeadline(resolveMCPRequestDeadline(this.#timeout, method, params));
 		const ran = { generation: this.#generation };
 		try {
 			return await this.#exchange<T>(method, params, options, deadline, ran);
 		} catch (error) {
 			if (!isUnauthorized(error)) throw error;
-			const refreshed = await this.#awaitShared(
-				this.#refreshAuth(ran.generation),
-				options?.signal,
-				deadline.timeoutMs,
-				Date.now(),
-			);
+			deadline.reset();
+			const refreshed = await this.#awaitShared(this.#refreshAuth(ran.generation), options?.signal, deadline);
 			if (!refreshed) throw error;
+			deadline.reset();
 			return await this.#exchange<T>(method, params, options, deadline, ran);
 		}
 	}
@@ -589,6 +590,7 @@ export class HostLink implements MCPTransport {
 	 * request a handshake-era server is answering, and only that call's own
 	 * context and form. A call that is gone, or one whose caller cannot ask,
 	 * leaves nobody to put the question to, which the host reads as a decline.
+	 * The call's deadline stands still for as long as the user takes.
 	 */
 	async #asked(attached: Attached, id: string | number, params: unknown): Promise<void> {
 		const asked = isRecord(params) ? params : undefined;
@@ -598,18 +600,23 @@ export class HostLink implements MCPTransport {
 			return;
 		}
 		const call = asked?.call;
-		const asking = isRequestId(call) ? this.#pending.get(call) : undefined;
-		const elicit = asking?.elicit;
-		if (!asking || !elicit) {
+		const asking = isRequestId(call) ? this.#pending.get(call)?.asking : undefined;
+		if (!asking) {
 			this.#refused(attached, id, MCPErrorCode.MethodNotFound, "No call is waiting on this question");
 			return;
 		}
 		let result: MCPElicitResult;
+		const resume = asking.deadline.hold();
 		try {
-			result = await elicit(this.#name, ask.request, asking.signal);
+			result = await asking.elicit(this.#name, ask.request, asking.over);
 		} catch (error) {
-			this.#refused(attached, id, MCPErrorCode.InternalError, error instanceof Error ? error.message : "Failed");
-			return;
+			if (!asking.over.aborted) {
+				this.#refused(attached, id, MCPErrorCode.InternalError, error instanceof Error ? error.message : "Failed");
+				return;
+			}
+			result = { action: "cancel" };
+		} finally {
+			resume();
 		}
 		// The attachment this was asked over may be gone by the time the user answered.
 		if (this.#attached === attached) {
@@ -714,22 +721,17 @@ export class HostLink implements MCPTransport {
 	 * Wait for work other callers share for as long as this caller's own signal
 	 * and deadline allow. Giving up leaves the work running for the others.
 	 */
-	async #awaitShared<T>(
-		shared: Promise<T>,
-		signal: AbortSignal | undefined,
-		timeoutMs: number,
-		startedAt: number,
-	): Promise<T> {
+	async #awaitShared<T>(shared: Promise<T>, signal: AbortSignal | undefined, deadline: MCPDeadline): Promise<T> {
 		if (signal?.aborted) throw abortReason(signal);
 		const { promise: gaveUp, reject } = Promise.withResolvers<never>();
 		const onAbort = (): void => {
 			if (signal) reject(abortReason(signal));
 		};
 		let timer: NodeJS.Timeout | undefined;
-		if (isMCPTimeoutEnabled(timeoutMs)) {
-			const remaining = startedAt + timeoutMs - Date.now();
-			if (remaining <= 0) throw this.#timeoutError(timeoutMs);
-			timer = setTimeout(() => reject(this.#timeoutError(timeoutMs)), remaining);
+		if (deadline.expiresAt !== Number.POSITIVE_INFINITY) {
+			const remaining = deadline.expiresAt - Date.now();
+			if (remaining <= 0) throw this.#timeoutError(deadline.timeoutMs);
+			timer = setTimeout(() => reject(this.#timeoutError(deadline.timeoutMs)), remaining);
 		}
 		signal?.addEventListener("abort", onAbort, { once: true });
 		try {
@@ -744,13 +746,12 @@ export class HostLink implements MCPTransport {
 		method: string,
 		params: Record<string, unknown> | undefined,
 		options: MCPInputRequestOptions | undefined,
-		deadline: MCPRequestDeadline,
+		deadline: MCPDeadline,
 		ran: { generation: number },
 	): Promise<T> {
 		const signal = options?.signal;
-		const startedAt = Date.now();
 		// A newer attachment may start being taken while this one is awaited.
-		while (this.#retaking) await this.#awaitShared(this.#retaking, signal, deadline.timeoutMs, startedAt);
+		while (this.#retaking) await this.#awaitShared(this.#retaking, signal, deadline);
 		const attached = this.#attached;
 		if (!attached) throw this.#notConnected();
 		if (signal?.aborted) throw abortReason(signal);
@@ -780,20 +781,20 @@ export class HostLink implements MCPTransport {
 		}
 
 		const { promise, resolve, reject } = Promise.withResolvers<T>();
-		let timer: NodeJS.Timeout | undefined;
-		let expiresAt = Number.POSITIVE_INFINITY;
+		const elicit = options?.elicit;
+		const over = elicit && new AbortController();
 		let settled = false;
 		let sent = false;
 
 		const settle = (error?: Error, value?: unknown): boolean => {
 			if (settled) return false;
 			settled = true;
-			clearTimeout(timer);
-			timer = undefined;
+			deadline.unwatch();
 			signal?.removeEventListener("abort", onAbort);
 			this.#pending.delete(id);
 			if (error) reject(error);
 			else resolve(value as T);
+			over?.abort(error);
 			return true;
 		};
 
@@ -815,36 +816,16 @@ export class HostLink implements MCPTransport {
 			if (signal && settle(abortReason(signal))) sendCancellation("Request cancelled by the client");
 		};
 
-		// Progress restarts the deadline, never past the request's hard cap.
-		const armTimer = (): void => {
-			const now = Date.now();
-			const delay = Math.min(deadline.timeoutMs, startedAt + deadline.maxTotalMs - now);
-			expiresAt = now + delay;
-			if (delay <= 0) return;
-			const limit = delay < deadline.timeoutMs ? deadline.maxTotalMs : deadline.timeoutMs;
-			clearTimeout(timer);
-			timer = setTimeout(() => {
-				if (settle(this.#timeoutError(limit))) sendCancellation(`Request timed out after ${limit}ms`);
-			}, delay);
-		};
-
 		this.#pending.set(id, {
-			elicit: options?.elicit,
-			signal,
+			asking: elicit && over && { elicit, deadline, over: over.signal },
 			onProgress: progressSink
 				? progress => {
-						if (timer) armTimer();
+						deadline.restart();
 						progressSink(progress);
 					}
 				: undefined,
 			// Until acknowledged a listen is a request like any other; afterwards it is a stream one side ends.
-			acknowledged:
-				method === LISTEN_METHOD
-					? () => {
-							clearTimeout(timer);
-							timer = undefined;
-						}
-					: undefined,
+			acknowledged: method === LISTEN_METHOD ? () => deadline.unwatch() : undefined,
 			resolve: value => {
 				settle(undefined, value);
 			},
@@ -852,7 +833,9 @@ export class HostLink implements MCPTransport {
 				settle(error);
 			},
 		});
-		if (isMCPTimeoutEnabled(deadline.timeoutMs)) armTimer();
+		deadline.watch(limit => {
+			if (settle(this.#timeoutError(limit))) sendCancellation(`Request timed out after ${limit}ms`);
+		});
 		signal?.addEventListener("abort", onAbort, { once: true });
 
 		try {
@@ -884,13 +867,10 @@ export class HostLink implements MCPTransport {
 			}
 			// The request is not replayed: its caller waits only so that its next one finds the link moved.
 			const recovery = this.#recoverEra(generation);
-			const remaining = expiresAt - Date.now();
-			if (remaining > 0) {
-				try {
-					await this.#awaitShared(recovery, signal, Number.isFinite(remaining) ? remaining : 0, Date.now());
-				} catch {
-					// Out of time: the server's own answer below is still what this request came to.
-				}
+			try {
+				await this.#awaitShared(recovery, signal, deadline);
+			} catch {
+				// Out of time: the server's own answer below is still what this request came to.
 			}
 			if (signal?.aborted) throw abortReason(signal);
 			throw error;

@@ -39,6 +39,12 @@ export interface BridgeTimeoutPauseOptions {
 	deferExternalAbort?: boolean;
 }
 
+/** Suspend the eval watchdog through {@link emitStatus} until the returned release runs. */
+export function pauseEvalTimeout(emitStatus: ((event: JsStatusEvent) => void) | undefined): () => void {
+	emitStatus?.({ op: EVAL_TIMEOUT_PAUSE_OP });
+	return () => emitStatus?.({ op: EVAL_TIMEOUT_RESUME_OP });
+}
+
 /**
  * Run {@link operation} while suspending the eval watchdog through
  * {@link emitStatus}. A no-op wrapper when no status sink is wired.

@@ -48,12 +48,7 @@ import {
 } from "../async";
 import { LineJournal, runJobOutputs } from "../async/job-output";
 import { NotifyAllowance } from "../async/notify";
-import {
-	pauseShellJobDeadline,
-	shellJobLaunch,
-	shellJobNotice,
-	validateShellJobTimeout,
-} from "../exec/shell-job-controller";
+import { verdictWait, shellJobLaunch, shellJobNotice, validateShellJobTimeout } from "../exec/shell-job-controller";
 import { shellChangeSnapshots } from "../commit/selective/journal";
 import { earlierCalls, everyCall, OBSERVED_BY } from "./earlier-calls";
 import { BashRunAccess } from "./bash-access";
@@ -750,23 +745,6 @@ function toolCommandSignal(signal: AbortSignal | undefined): ToolCommandLifetime
 		jobSignal: signal,
 		settled: () => ended.signal.aborted,
 		end: () => ended.abort(),
-	};
-}
-
-/**
- * The release of one {@link AgentToolContext.awaitingVerdict} wait: `deadline` (the run's) pauses, since
- * the user's time is not the run's, and `hold` (the waiting call's foreground hold) is taken, until the
- * returned release runs once.
- */
-function verdictWait(deadline: ShellDeadline | undefined, hold?: () => () => void): () => void {
-	if (deadline) pauseShellJobDeadline(deadline);
-	const release = hold?.();
-	let open = true;
-	return () => {
-		if (!open) return;
-		open = false;
-		release?.();
-		deadline?.resume();
 	};
 }
 

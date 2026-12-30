@@ -37,7 +37,7 @@ const FORMATS = {
 };
 
 /** The part of a tool call's or command's context an elicitation needs. */
-type ElicitContext = Pick<AgentToolContext, "ui" | "hasUI" | "toolCall">;
+type ElicitContext = Pick<AgentToolContext, "ui" | "hasUI" | "toolCall" | "awaitingVerdict">;
 
 /** Shows a form; a string or `undefined` means it was not submitted. */
 type AskForm = (
@@ -52,14 +52,23 @@ type AskForm = (
  * not ask.
  *
  * A message the user sends while the form is open closes it as `cancel`
- * without cancelling the tool call; aborting the request itself rejects.
+ * without cancelling the tool call; aborting the request itself rejects. While the
+ * user is asked, the run the request belongs to (a `bash` command, an eval cell) waits
+ * without spending its own deadline.
  */
 export function elicitHandler(ctx: ElicitContext | undefined): MCPElicitHandler | undefined {
 	const ui = ctx?.hasUI ? ctx.ui : undefined;
 	const ask: AskForm | undefined = ui?.declinableFormDialog?.bind(ui) ?? ui?.formDialog?.bind(ui);
 	if (!ask) return undefined;
 	const steering = ctx?.toolCall?.steeringSignal;
-	return (serverName, request, signal) => elicitFromUser(ask, serverName, request, signal, steering);
+	return async (serverName, request, signal) => {
+		const release = ctx?.awaitingVerdict?.();
+		try {
+			return await elicitFromUser(ask, serverName, request, signal, steering);
+		} finally {
+			release?.();
+		}
+	};
 }
 
 async function elicitFromUser(

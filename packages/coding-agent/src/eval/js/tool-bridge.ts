@@ -15,7 +15,7 @@ import { schemaDeclaresIntentField } from "../../utils/tool-schema";
 import { type EvalPreludeCallInfo, findEnabledEvalPrelude, invokeEvalPrelude } from "../preludes";
 import { EVAL_AGENT_BRIDGE_NAME, type EvalAgentHandleResult, runEvalAgent } from "../agent-bridge";
 import { EVAL_BUDGET_BRIDGE_NAME, type EvalBudgetResult, runEvalBudget } from "../budget-bridge";
-import { withBridgeTimeoutPause } from "../bridge-timeout";
+import { pauseEvalTimeout, withBridgeTimeoutPause } from "../bridge-timeout";
 import { EVAL_COMPLETION_BRIDGE_NAME, type EvalCompletionHandleResult, runEvalCompletion } from "../completion-bridge";
 import {
 	EVAL_JUDGMENT_BATCH_BRIDGE_NAME,
@@ -441,7 +441,7 @@ async function runSessionTool(
 	try {
 		// An omp session tool bounds its own work (bash/task/wait carry timeouts), so it pauses the cell's
 		// runtime-work watchdog instead of letting a slow call kill the VM; an external MCP server may never
-		// answer, so its calls stay charged to the cell. The turn's signal reaches both. Without a status
+		// answer, so its calls stay charged to the cell except while it asks the user. The turn's signal reaches both. Without a status
 		// sink the pause wrapper is a no-op.
 		const result = await withBridgeTimeoutPause(isMcpTool ? undefined : options.emitStatus, async () => {
 			try {
@@ -452,7 +452,12 @@ async function runSessionTool(
 					validatedArgs,
 					options.signal,
 					onUpdate,
-					context && { ...context, programmatic: true, parentToolCallId: options.parentToolCallId },
+					context && {
+						...context,
+						programmatic: true,
+						parentToolCallId: options.parentToolCallId,
+						...(isMcpTool && { awaitingVerdict: () => pauseEvalTimeout(options.emitStatus) }),
+					},
 				);
 			} finally {
 				settled = true;

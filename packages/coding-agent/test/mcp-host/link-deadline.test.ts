@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { MCPTransportError } from "@oh-my-pi/pi-coding-agent/mcp/errors";
-import { encodeHostError } from "@oh-my-pi/pi-coding-agent/mcp/host/contract";
+import { encodeHostError, MCP_ELICIT_METHOD } from "@oh-my-pi/pi-coding-agent/mcp/host/contract";
 import { HostLink } from "@oh-my-pi/pi-coding-agent/mcp/link";
+import type { MCPElicitResult } from "@oh-my-pi/pi-coding-agent/mcp/protocol";
 import type { MCPProgress } from "@oh-my-pi/pi-coding-agent/tools/mcp-progress";
 import { rejectionOf, trackUnhandled } from "../helpers/rejection";
 import { FakeHost, type Message, metaOf, paramsOf, REMOTE_SPEC, settled, unauthorized } from "./link-fake-host";
@@ -324,6 +325,80 @@ describe("HostLink request deadlines and cancellation", () => {
 		vi.advanceTimersByTime(300_000);
 
 		expect(await outcome).toMatchObject({ failure: "timeout", message: "Request timeout after 3600000ms" });
+	});
+
+	/** Have the server ask the user of `call` for a name, as a handshake-era server does mid-call. */
+	function elicit(id: string, call: Message): void {
+		const request = {
+			message: "Name?",
+			requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+		};
+		host.tunnel.push({ id, method: MCP_ELICIT_METHOD, params: { server: "fixture", call: call.id, request } });
+	}
+
+	it("stops the deadline while the user is asked and goes on with the remaining time", async () => {
+		vi.useFakeTimers();
+		const link = await connected(1_000);
+		const answers = [Promise.withResolvers<MCPElicitResult>(), Promise.withResolvers<MCPElicitResult>()];
+		let asked = 0;
+		let over = false;
+		const outcome = rejectionOf(
+			link.request("tools/call", { name: "ask" }, { elicit: () => answers[asked++].promise }),
+		).finally(() => {
+			over = true;
+		});
+		const request = sent("tools/call");
+
+		vi.advanceTimersByTime(600);
+		// Two questions at once: the clock waits for the last answer.
+		elicit("one", request);
+		elicit("two", request);
+		vi.advanceTimersByTime(86_400_000);
+		answers[0].resolve({ action: "accept", content: { name: "Ada" } });
+		await settled();
+		vi.advanceTimersByTime(86_400_000);
+		answers[1].resolve({ action: "decline" });
+		await settled();
+		expect(host.tunnel.sent.find(entry => entry.id === "one")?.result).toEqual({
+			action: "accept",
+			content: { name: "Ada" },
+		});
+
+		vi.advanceTimersByTime(399);
+		await settled();
+		expect(over).toBe(false);
+		vi.advanceTimersByTime(1);
+		expect(await outcome).toMatchObject({ failure: "timeout", message: "Request timeout after 1000ms" });
+		expect(cancellations()).toEqual([{ requestId: request.id, reason: "Request timed out after 1000ms" }]);
+	});
+
+	it("closes the user's form when the caller aborts or the call ends without the answer", async () => {
+		const link = await connected(1_000);
+		const forms: (AbortSignal | undefined)[] = [];
+		const ask = (_server: string, _request: unknown, signal: AbortSignal | undefined) => {
+			const closed = Promise.withResolvers<MCPElicitResult>();
+			forms.push(signal);
+			signal?.addEventListener("abort", () => closed.reject(signal.reason), { once: true });
+			return closed.promise;
+		};
+		const caller = new AbortController();
+		const aborted = rejectionOf(link.request("tools/call", { name: "a" }, { elicit: ask, signal: caller.signal }));
+		const first = sent("tools/call");
+		elicit("one", first);
+		caller.abort(new Error("stop asking"));
+		expect(await aborted).toEqual(new Error("stop asking"));
+
+		// The server gave up on its own question and answered the call.
+		const answered = link.request("tools/call", { name: "b" }, { elicit: ask });
+		const second = sent("tools/call");
+		elicit("two", second);
+		host.tunnel.push({ id: second.id, result: { content: [] } });
+		expect(await answered).toEqual({ content: [] });
+
+		await settled();
+		expect(forms.map(signal => signal?.aborted)).toEqual([true, true]);
+		expect(host.tunnel.sent.find(entry => entry.id === "one")?.result).toEqual({ action: "cancel" });
+		expect(cancellations()).toEqual([{ requestId: first.id, reason: "Request cancelled by the client" }]);
 	});
 
 	it("gives a listing the short default deadline, which progress does not restart", async () => {

@@ -30,8 +30,12 @@ import type { JsonRpcError, MCPRequestIdFormat } from "../types";
 
 /** Daemon unit kind and `call` module name. */
 export const MCP_MODULE_KIND = "mcp";
-/** `mcp` module protocol version advertised in the daemon's caps. */
-export const MCP_MODULE_VERSION = 1;
+/**
+ * `mcp` module protocol version advertised in the daemon's caps. 2: 2025
+ * servers are told about elicitation and their questions cross the tunnel as
+ * `omp/elicit`; a daemon on 1 would host them without either.
+ */
+export const MCP_MODULE_VERSION = 2;
 
 /**
  * `call("mcp", MCP_RESOLVE_METHOD, McpServerSpec)`: the server's era, probing

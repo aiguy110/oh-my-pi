@@ -19,6 +19,7 @@ import type { MCPProgress } from "../tools/mcp-progress";
 
 import type { SourceMeta } from "../capability/types";
 import type { MCPElicitRequest, MCPElicitResult } from "./protocol";
+import type { MCPDeadline } from "./timeout";
 
 export interface JsonRpcRequest {
 	jsonrpc: "2.0";
@@ -308,6 +309,11 @@ export interface MCPRequestOptions {
 	 * notifications are tagged with that id.
 	 */
 	onRequestId?: (id: string | number) => void;
+	/**
+	 * The running deadline of the call this request is one round trip of; without
+	 * it the request gets its own.
+	 */
+	deadline?: MCPDeadline;
 	/** Client capabilities declared in this request's `_meta`; {@link MCP_CLIENT_CAPABILITIES} when absent. */
 	capabilities?: MCPClientCapabilities;
 }

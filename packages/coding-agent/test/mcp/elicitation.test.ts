@@ -94,6 +94,22 @@ describe("MCP elicitation through the session UI", () => {
 		expect(env.options.map(option => option.value)).toEqual(["", "stg", "prod"]);
 	});
 
+	it("keeps the calling run waiting while the user is asked, also when the form fails", async () => {
+		const waits: string[] = [];
+		const awaitingVerdict = () => {
+			waits.push("asking");
+			return () => waits.push("released");
+		};
+		const answered = host(() => {
+			waits.push("form");
+			return { data: { approve: "true" } };
+		});
+		await ask(APPROVAL, { declinableFormDialog: answered.dialog }, { awaitingVerdict });
+		const failed = ask(APPROVAL, { declinableFormDialog: host().dialog }, { awaitingVerdict });
+		await expect(failed).rejects.toThrow("unexpected form");
+		expect(waits).toEqual(["asking", "form", "released", "asking", "released"]);
+	});
+
 	it("labels a legacy enum's choices with the enumNames paired with its values", async () => {
 		const { dialog, forms } = host(() => ({ data: {} }));
 		await ask(

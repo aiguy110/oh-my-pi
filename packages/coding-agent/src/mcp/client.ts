@@ -35,7 +35,13 @@ import {
 	resultTypeOf,
 	subscriptionIdOf,
 } from "./protocol";
-import { describeMCPTimeout, isMCPTimeoutEnabled, resolveMCPTimeoutMs } from "./timeout";
+import {
+	describeMCPTimeout,
+	isMCPTimeoutEnabled,
+	MCPDeadline,
+	resolveMCPRequestDeadline,
+	resolveMCPTimeoutMs,
+} from "./timeout";
 import type {
 	MCPGetPromptResult,
 	MCPImplementation,
@@ -568,6 +574,7 @@ function askResolvers(
  * Send a request a server may answer with `input_required`, answering its
  * asks and retrying until the result is complete. The request declares the
  * capabilities of exactly the asks it can answer (see {@link askResolvers}).
+ * One deadline covers all its round trips, and stands still while they are answered.
  *
  * @throws when the server asks for anything else, sends an empty or malformed ask, or keeps asking past {@link MCP_MAX_ROUND_TRIPS} round trips; the abort reason when `options.signal` aborts while the user is asked.
  */
@@ -580,7 +587,8 @@ async function requestWithInput<T>(
 	const resolvers = askResolvers(connection, method, options);
 	const capabilities: MCPClientCapabilities = {};
 	for (const ask of Object.keys(resolvers) as MCPAskMethod[]) Object.assign(capabilities, MCP_ASK_CAPABILITIES[ask]);
-	const requestOptions = { ...options, capabilities };
+	const deadline = new MCPDeadline(resolveMCPRequestDeadline(connection.config.timeout, method, params));
+	const requestOptions = { ...options, capabilities, deadline };
 	let attempt = params;
 	for (let round = 0; round < MCP_MAX_ROUND_TRIPS; round++) {
 		const result = await connection.transport.request<T | MCPInputRequiredResult>(method, attempt, requestOptions);
@@ -595,6 +603,7 @@ async function requestWithInput<T>(
 		if (inputRequests === undefined) continue;
 		// No prototype: a server may name an ask `__proto__`, and its answer must be a field like any other.
 		const inputResponses: Record<string, unknown> = Object.create(null);
+		const resume = deadline.hold();
 		// Asks are answered one after another: a user sees one question at a time.
 		for (const key in inputRequests) {
 			const ask: unknown = inputRequests[key];
@@ -608,6 +617,7 @@ async function requestWithInput<T>(
 			}
 			inputResponses[key] = await resolve(isRecord(ask) ? ask.params : undefined);
 		}
+		resume();
 		attempt.inputResponses = inputResponses;
 	}
 	throw new Error(

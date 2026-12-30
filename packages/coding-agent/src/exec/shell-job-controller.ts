@@ -156,10 +156,27 @@ type PausableDeadline = ShellDeadline & { [kPausedBudget]?: number };
 
 /** A native deadline reports null while paused. Keep its exact remaining budget for a
  * child whose root boundary falls inside a nested approval wait. */
-export function pauseShellJobDeadline(deadline: PausableDeadline): void {
+function pauseShellJobDeadline(deadline: PausableDeadline): void {
 	const remaining = deadline.remainingMs();
 	if (remaining !== null) deadline[kPausedBudget] = remaining;
 	deadline.pause();
+}
+
+/**
+ * The release of one {@link AgentToolContext.awaitingVerdict} wait: `deadline` (the run's) pauses, since
+ * the user's time is not the run's, and `hold` (the waiting call's foreground hold) is taken, until the
+ * returned release runs once.
+ */
+export function verdictWait(deadline: ShellDeadline | undefined, hold?: () => () => void): () => void {
+	if (deadline) pauseShellJobDeadline(deadline);
+	const release = hold?.();
+	let open = true;
+	return () => {
+		if (!open) return;
+		open = false;
+		release?.();
+		deadline?.resume();
+	};
 }
 
 function deadlineFor(launch: ShellJobLaunch): number | undefined {

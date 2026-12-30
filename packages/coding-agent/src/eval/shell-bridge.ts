@@ -14,7 +14,7 @@ import { ShellDeadline, type ShellCommandRequest } from "@oh-my-pi/pi-natives";
 import { formatOutputIncompleteNotice } from "../tools/details/bash";
 import { cfgToolsMaxTimeout } from "../tools/settings";
 import { TOOL_TIMEOUTS } from "../tools/tool-timeouts";
-import { shellJobLaunch, shellJobNotice, validateShellJobTimeout } from "../exec/shell-job-controller";
+import { shellJobLaunch, shellJobNotice, validateShellJobTimeout, verdictWait } from "../exec/shell-job-controller";
 import { ToolError } from "../tools/tool-errors";
 import { bashInterception } from "../tools/bash-interceptor";
 import { extractLeadingCdTarget } from "../tools/shell-tokenize";
@@ -101,7 +101,11 @@ export async function runEvalShell(args: unknown, options: EvalShellBridgeOption
 			session,
 			toolCallId,
 			signal,
-			context: toolContext && { ...toolContext, parentToolCallId: options.parentToolCallId },
+			context: toolContext && {
+				...toolContext,
+				parentToolCallId: options.parentToolCallId,
+				awaitingVerdict: () => verdictWait(deadline),
+			},
 			onDispatch: dispatch => {
 				options.emitStatus?.({
 					op: dispatch.tool,

@@ -37,8 +37,9 @@ declare module "@oh-my-pi/pi-agent-core" {
 		awaitingApproval?(): () => void;
 		/**
 		 * Called when a tool waits on a user's verdict that the calling run must return in its own
-		 * result (`propose` in plan mode): a call waiting on the run keeps it in the foreground until
-		 * the returned release runs. Absent when nothing would background the run.
+		 * result (`propose` in plan mode, an MCP server's question): the run's deadline pauses and a call
+		 * waiting on the run keeps it in the foreground until the returned release runs. Absent when
+		 * nothing would time out or background the run.
 		 */
 		awaitingVerdict?(): () => void;
 		/** Set when no approval prompt may open: a call that would need one fails, saying why (a reason clause). */

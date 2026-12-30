@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import {
 	callTool,
 	connectToServer,
@@ -9,7 +9,7 @@ import {
 	subscribeToResources,
 	unsubscribeFromResources,
 } from "@oh-my-pi/pi-coding-agent/mcp/client";
-import { type MCPElicitRequest, MCPMeta } from "@oh-my-pi/pi-coding-agent/mcp/protocol";
+import { type MCPElicitRequest, type MCPElicitResult, MCPMeta } from "@oh-my-pi/pi-coding-agent/mcp/protocol";
 import type { MCPElicitHandler } from "@oh-my-pi/pi-coding-agent/mcp/types";
 import { rejectionOf } from "../helpers/rejection";
 import { FakeHost, type FakeTunnel, type Message, metaOf, paramsOf, settled } from "./link-fake-host";
@@ -245,6 +245,47 @@ describe("modern MCP client operations", () => {
 			requestState: "pending-delete",
 		});
 		expect(metaOf(retry)[MCPMeta.clientCapabilities]).toEqual({ roots: {}, elicitation: { form: {} } });
+	});
+
+	it("spends one deadline over all rounds of a call, and none of it while the user is asked", async () => {
+		const connection = await connect();
+		const tunnel = host.tunnel;
+		const answer = Promise.withResolvers<MCPElicitResult>();
+		vi.useFakeTimers();
+		try {
+			const calling = rejectionOf(callTool(connection, "ask", {}, { elicit: () => answer.promise }));
+			const calls = () => tunnel.sent.filter(message => message.method === "tools/call");
+			vi.advanceTimersByTime(400_000);
+			tunnel.push({
+				id: calls()[0].id,
+				result: {
+					resultType: "input_required",
+					inputRequests: {
+						q: {
+							method: "elicitation/create",
+							params: {
+								message: "Name?",
+								requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+							},
+						},
+					},
+				},
+			});
+			await settled();
+			vi.advanceTimersByTime(86_400_000);
+			answer.resolve({ action: "accept", content: { name: "Ada" } });
+			await settled();
+			expect(paramsOf(calls()[1]).inputResponses).toEqual({ q: { action: "accept", content: { name: "Ada" } } });
+
+			// 200 of the default 600 seconds are left for the retry.
+			vi.advanceTimersByTime(199_999);
+			await settled();
+			expect(tunnel.sent.at(-1)?.method).toBe("tools/call");
+			vi.advanceTimersByTime(1);
+			expect(await calling).toMatchObject({ failure: "timeout", message: "Request timeout after 600000ms" });
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("refuses an ask form mode does not allow before anything reaches the user", async () => {

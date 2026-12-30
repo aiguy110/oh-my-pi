@@ -76,6 +76,89 @@ export function resolveMCPRequestDeadline(
 	return { timeoutMs, maxTotalMs };
 }
 
+/**
+ * The running deadline of one call. It stands still while the user is being asked something
+ * ({@link hold}) and goes on with the time that was left once they answered; a call that spans
+ * several requests (`input_required` round trips) passes the same deadline to each.
+ */
+export class MCPDeadline {
+	readonly timeoutMs: number;
+	readonly #maxTotalMs: number;
+	#expiresAt = Number.POSITIVE_INFINITY;
+	#capAt = Number.POSITIVE_INFINITY;
+	#holds = 0;
+	/** When the running hold began: the time this deadline reads until it is released. */
+	#heldAt = 0;
+	#timer: NodeJS.Timeout | undefined;
+	#onExpire: ((limitMs: number) => void) | undefined;
+
+	constructor(limits: MCPRequestDeadline) {
+		this.timeoutMs = limits.timeoutMs;
+		this.#maxTotalMs = limits.maxTotalMs;
+		this.reset();
+	}
+
+	/** When the deadline passes; `Infinity` while it is disabled or held. */
+	get expiresAt(): number {
+		return this.#holds > 0 ? Number.POSITIVE_INFINITY : this.#expiresAt;
+	}
+
+	/** Start over with the whole time, as for a call sent anew. */
+	reset(): void {
+		if (!isMCPTimeoutEnabled(this.timeoutMs)) return;
+		this.#capAt = this.#now() + this.#maxTotalMs;
+		this.restart();
+	}
+
+	/** Restart the timeout, as progress does, never past the call's hard cap. */
+	restart(): void {
+		if (!isMCPTimeoutEnabled(this.timeoutMs)) return;
+		this.#expiresAt = Math.min(this.#now() + this.timeoutMs, this.#capAt);
+		this.#arm();
+	}
+
+	/** Call `onExpire` with the limit that was reached when the deadline passes, until {@link unwatch}. */
+	watch(onExpire: (limitMs: number) => void): void {
+		this.#onExpire = onExpire;
+		this.#arm();
+	}
+
+	unwatch(): void {
+		this.#onExpire = undefined;
+		clearTimeout(this.#timer);
+	}
+
+	/** Stop the clock until the returned function is called; overlapping holds end with the last one. */
+	hold(): () => void {
+		if (this.#holds++ === 0) {
+			this.#heldAt = Date.now();
+			clearTimeout(this.#timer);
+		}
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			if (--this.#holds > 0) return;
+			const heldMs = Date.now() - this.#heldAt;
+			this.#expiresAt += heldMs;
+			this.#capAt += heldMs;
+			this.#arm();
+		};
+	}
+
+	#now(): number {
+		return this.#holds > 0 ? this.#heldAt : Date.now();
+	}
+
+	#arm(): void {
+		clearTimeout(this.#timer);
+		const onExpire = this.#onExpire;
+		if (!onExpire || this.expiresAt === Number.POSITIVE_INFINITY) return;
+		const limitMs = this.#expiresAt < this.#capAt ? this.timeoutMs : this.#maxTotalMs;
+		this.#timer = setTimeout(() => onExpire(limitMs), Math.max(0, this.#expiresAt - Date.now()));
+	}
+}
+
 /** Resolve the non-blocking discovery window; zero waits for initial connections to settle. */
 export function resolveMCPStartupTimeoutMs(configTimeout?: number): number {
 	const raw = Bun.env[MCP_STARTUP_TIMEOUT_ENV]?.trim();

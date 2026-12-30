@@ -43,6 +43,15 @@ PRs that are not merged yet.
   changed the usage. Tandem reads every harness's quota this way. Prompts that hit
   a limit keep their internal error instead of `-32003`. Offerable upstream; not
   yet proposed.
+- `fix(mcp): stop a call's deadline while the user is asked` holds a `tools/call`
+  deadline while an MCP server's question is with the user (a 2025 server's
+  `elicitation/create` or a 2026 `input_required` result) and gives the call the
+  time it had left once they answer. A call that ends first closes its question.
+  The `bash` command or eval cell the call was made from waits the same way.
+  It also raises `MCP_MODULE_VERSION` to 2, so omp hosts MCP servers itself
+  instead of through a running daemon that predates #23331. If upstream raises
+  the version for its own change, take a higher number. Offerable upstream with
+  #23331; not yet proposed.
 
 Tandem-only commits (never upstream):
 
@@ -132,8 +141,8 @@ Tandem-only commits (never upstream):
 ## Upstream coverage
 
 As of 19.8.15 only #21517 is merged (since 19.4.2), and the fork no longer
-carries a commit for it. #15043 is still open and is the only PR
-whose merge would retire part of the fork; #12716, #14472 and #14797 were closed
+carries a commit for it. #15043, #23331 and #25096 are still open, and merging
+any of them would retire part of the fork; #12716, #14472 and #14797 were closed
 unmerged by upstream's stale bot (branches kept), and the Tandem-only commits
 above have no upstream equivalent, so retiring the fork also needs those
 proposed and merged. Per-release notes on what
@@ -215,9 +224,9 @@ fails, rebase the work onto `origin/tandem` and update the local branch.
 
 ## Retiring the fork
 
-Retire once upstream ships equivalents for the four PRs and the Tandem-only
-features Tandem still needs, including interactive subagent sessions. #15043
-is the only PR still open; #12716, #14472 and #14797 were closed unmerged by
+Retire once upstream ships equivalents for the carried PRs and the Tandem-only
+features Tandem still needs, including interactive subagent sessions. #15043,
+#23331 and #25096 are still open; #12716, #14472 and #14797 were closed unmerged by
 the stale bot and would need reopening (or an upstream equivalent):
 
     tandem acp upstream omp --constraint '^<version>'
