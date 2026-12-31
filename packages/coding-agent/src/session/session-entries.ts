@@ -6,6 +6,7 @@ import type {
 import type { IdleCompactionInfo } from "@oh-my-pi/pi-agent-core/compaction/idle";
 import type { Effort } from "@oh-my-pi/pi-catalog/effort";
 import type {
+	CallBilling,
 	ImageContent,
 	Message,
 	MessageAttribution,
@@ -290,7 +291,7 @@ export interface ModelUsageEntry extends SessionEntryBase {
 	provider: string;
 	model: string;
 	/** The answering account's billing and the provider's response id, as on the call's message. */
-	billing?: AssistantMessage["billing"];
+	billing?: CallBilling;
 	responseId?: string;
 	usage: Usage;
 	stopReason: StopReason;
