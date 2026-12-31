@@ -1,4 +1,6 @@
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
+import type { CompiledAuthProvider } from "@oh-my-pi/pi-catalog/compat/types";
+import { isAnthropicOAuthToken } from "@oh-my-pi/pi-catalog/utils";
 import { $env, $envExact, logger } from "@oh-my-pi/pi-utils";
 import {
 	type ApiKeyResolver,
@@ -29,6 +31,14 @@ import type {
 	OAuthCredential,
 	OAuthRequestIdentity,
 } from "./types";
+
+/** Whether a provider takes requests without a key, as local servers do. */
+function mayBeLocal(policy: CompiledAuthProvider): boolean {
+	return (
+		policy.allowsMissingApiKey === true ||
+		(policy.login?.kind === "api-key" && policy.login.emptyFallback !== undefined)
+	);
+}
 
 type OAuthKeyEncoder = NonNullable<ProviderDefinition["getApiKey"]>;
 
@@ -483,7 +493,38 @@ export class KeyCascade implements KeysApi {
 		const credentialId = this.#deps.pool.entries(provider)[selection.index]?.id;
 		const apiKey = await this.#deps.overrides.resolve(selection.credential.key);
 		if (apiKey === undefined) return undefined;
-		return { apiKey, credentialId, ...(serviceTierUnavailable ? { serviceTierUnavailable: true } : {}) };
+		const billing = this.#apiKeyBilling(provider, selection.credential);
+		return {
+			apiKey,
+			credentialId,
+			...(billing ? { billing } : {}),
+			...(serviceTierUnavailable ? { serviceTierUnavailable: true } : {}),
+		};
+	}
+
+	/**
+	 * How a stored key's account is billed, by the rule `CredentialPool.hasSubscription`
+	 * applies to the whole pool. Unknown for providers that may be local servers.
+	 */
+	#apiKeyBilling(provider: string, credential: ApiKeyCredential): ResolvedApiKey["billing"] {
+		const policy = authPolicyFor(provider);
+		if (!policy || mayBeLocal(policy)) return undefined;
+		return credential.source === "login" && policy.loginSubscription ? "subscription" : "payPerUse";
+	}
+
+	/** An environment key with its billing: an OAuth bearer is a subscription, an API key is metered. */
+	#envKey(provider: string, resolved: ResolvedApiKey | undefined): ResolvedApiKey | undefined {
+		const policy = authPolicyFor(provider);
+		if (!resolved || !policy || mayBeLocal(policy)) return resolved;
+		if (
+			policy.oauthTokenEnv?.some(name => $env[name]?.trim() === resolved.apiKey) ||
+			(provider === "anthropic" && isAnthropicOAuthToken(resolved.apiKey))
+		) {
+			return { ...resolved, billing: "subscription" };
+		}
+		// Another OAuth-login provider's variable may hold either kind of key.
+		if (provider !== "anthropic" && policy.login?.kind !== "api-key") return resolved;
+		return { ...resolved, billing: "payPerUse" };
 	}
 
 	/**
@@ -519,7 +560,7 @@ export class KeyCascade implements KeysApi {
 			// As on the ordinary environment path: the request is not
 			// OAuth-authenticated, so the session's OAuth pin must not attribute it.
 			if (sessionId) this.#deps.affinity.forget(provider, sessionId);
-			return { apiKey: envKey };
+			return this.#envKey(provider, { apiKey: envKey });
 		}
 
 		const storedKey = await this.#deps.selector.selectServiceTierApiKey(
@@ -614,6 +655,7 @@ export class KeyCascade implements KeysApi {
 			return {
 				apiKey: oauthResolved.apiKey,
 				credentialId,
+				billing: "subscription",
 				...(credentialId !== undefined && credential.access ? { oauthAccess: credential.access } : {}),
 				...(credentialId !== undefined ? { oauthIdentity } : {}),
 				...(serviceTierUnavailable ? { serviceTierUnavailable: true } : {}),
@@ -646,7 +688,7 @@ export class KeyCascade implements KeysApi {
 		}
 
 		const envKey = getEnvApiKey(provider);
-		if (envKey) return this.#unstoredKey(provider, envKey, options);
+		if (envKey) return this.#envKey(provider, this.#unstoredKey(provider, envKey, options));
 		const storedApiKey = await this.#selectStoredApiKey(
 			provider,
 			sessionId,

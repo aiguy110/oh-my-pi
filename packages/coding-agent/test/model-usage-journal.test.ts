@@ -51,6 +51,15 @@ describe("journalCompletion", () => {
 		expect(manager.getUsageStatistics().totalTokens).toBe(USAGE.totalTokens);
 	});
 
+	it("keeps the call's billing and response id", () => {
+		const manager = SessionManager.inMemory();
+		const message = { ...reply("fix"), billing: "extraUsage" as const, responseId: "msg_1" };
+
+		journalCompletion(manager, { purpose: "commit:message" })?.(message);
+
+		expect(journaled(manager)).toMatchObject([{ billing: "extraUsage", responseId: "msg_1" }]);
+	});
+
 	it("leaves out text over the cap instead of truncating it, and everything under usageOnly", () => {
 		const manager = SessionManager.inMemory();
 		const long = "x".repeat(COMPLETION_TEXT_MAX_CHARS + 1);

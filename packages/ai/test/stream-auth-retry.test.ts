@@ -179,6 +179,25 @@ describe("streamSimple resolver auth retry", () => {
 		expect(result?.credentialId).toBe(2);
 	});
 
+	it.each([
+		["subscription", "false", "subscription"],
+		["subscription", "true", "extraUsage"],
+		["payPerUse", "true", "payPerUse"],
+		[undefined, "true", undefined],
+	] as const)("records %s billing with extra usage in use %s as %s", async (billing, inUse, expected) => {
+		const attempts = provider((_, attempt) => stream => {
+			const headers = { "anthropic-ratelimit-unified-overage-in-use": inUse };
+			void (async () => {
+				await attempts[attempt - 1]?.onResponse?.({ status: 200, headers }, model);
+				const message = assistant(["ok"]);
+				stream.push({ type: "start", partial: message });
+				stream.push({ type: "done", reason: "stop", message });
+			})();
+		});
+		const { result } = await run(() => ({ apiKey: "key", credentialId: 1, billing }));
+		expect(result?.billing).toBe(expected);
+	});
+
 	it("tags each provider response with the credential that signed that attempt", async () => {
 		const attempts = provider((key, attempt) => stream => {
 			const response = { status: key === "first" ? 401 : 200, headers: { "x-attempt": String(attempt) } };

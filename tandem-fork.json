@@ -3,7 +3,7 @@
   "upstreamPackage": "@oh-my-pi/pi-coding-agent",
   "upstreamVersion": "19.9.1",
   "upstreamRepo": "https://github.com/can1357/oh-my-pi",
-  "reason": "Carries ACP changes for mid-turn usage updates, per-command permission grants, resumed MCP routes, interactive subagent sessions, read-only Collab hosting, tool-call intents, client system prompt appends, subscription billing flags, context gauge markers, subagent spawn prompts, account quota reporting, and questions from MCP servers (elicitation)",
+  "reason": "Carries ACP changes for mid-turn usage updates, per-command permission grants, resumed MCP routes, interactive subagent sessions, read-only Collab hosting, tool-call intents, client system prompt appends, subscription billing flags, per-call billing in transcripts, context gauge markers, subagent spawn prompts, account quota reporting, and questions from MCP servers (elicitation)",
   "upstreamPrs": [
     15043,
     23331,

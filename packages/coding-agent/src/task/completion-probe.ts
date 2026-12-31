@@ -29,7 +29,7 @@ import {
 import type { Settings } from "../config/settings";
 import completionProbePrompt from "../prompts/system/subagent-completion-probe.md" with { type: "text" };
 import type { AgentSession } from "../session/agent-session";
-import { completionRecord } from "../session/model-usage-journal";
+import { callIdentity, completionRecord } from "../session/model-usage-journal";
 import { cfgTaskCompletionProbe } from "./settings";
 
 /**
@@ -219,6 +219,7 @@ export function startCompletionProbe(options: CompletionProbeOptions): void {
 							api: message.api,
 							provider: message.provider,
 							model: message.model,
+							...callIdentity(message),
 							usage: message.usage,
 							stopReason: message.stopReason,
 							errorMessage: message.errorMessage,

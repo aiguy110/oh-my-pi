@@ -17,7 +17,7 @@
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
 import { extractTextContent } from "../commit/utils";
-import type { CompletionRecord } from "./session-entries";
+import type { CompletionRecord, ModelUsageRecord } from "./session-entries";
 import type { SessionManager } from "./session-manager";
 
 /** Session journal surface that records off-transcript model calls; journal-only managers omit it. */
@@ -54,6 +54,14 @@ export function completionRecord(prompt: string | undefined, message: AssistantM
 	if (prompt !== undefined && prompt.length <= COMPLETION_TEXT_MAX_CHARS) record.prompt = prompt;
 	if (reply.length <= COMPLETION_TEXT_MAX_CHARS) record.reply = reply;
 	return record;
+}
+
+/** The billing and response id a `model_usage` entry keeps of its call, so a ledger can price it and count it once. */
+export function callIdentity(message: AssistantMessage): Pick<ModelUsageRecord, "billing" | "responseId"> {
+	return {
+		...(message.billing === undefined ? {} : { billing: message.billing }),
+		...(message.responseId === undefined ? {} : { responseId: message.responseId }),
+	};
 }
 
 /** How {@link journalCompletion} labels and fills its entries. */
@@ -94,6 +102,7 @@ export function journalCompletion(
 					api: message.api,
 					provider: message.provider,
 					model: message.model,
+					...callIdentity(message),
 					usage: message.usage,
 					stopReason: message.stopReason,
 					errorMessage: message.errorMessage,

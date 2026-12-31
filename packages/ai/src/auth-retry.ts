@@ -55,6 +55,8 @@ export interface ResolvedApiKey {
 	apiKey: string;
 	/** Durable row id of the credential that supplied this bearer, when known. */
 	credentialId?: number;
+	/** How the account behind this bearer is billed; absent when its source does not say. */
+	billing?: "subscription" | "payPerUse";
 	/**
 	 * The OAuth access token behind this bearer, when the bearer came from a
 	 * stored OAuth credential. A provider whose API key wraps the token in a

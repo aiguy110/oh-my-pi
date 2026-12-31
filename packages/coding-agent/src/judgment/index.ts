@@ -72,7 +72,7 @@ import { roleCandidatePool } from "../config/model-roles";
 import type { Settings } from "../config/settings";
 import type { CostGateApi } from "../session/cost-gate";
 import type { JudgmentRecord, JudgmentRecordAnswer } from "../session/session-entries";
-import { isModelUsageLedger, type ModelUsageLedger } from "../session/model-usage-journal";
+import { callIdentity, isModelUsageLedger, type ModelUsageLedger } from "../session/model-usage-journal";
 import { getTinyLocalModelSpec } from "../tiny/models";
 import localPromptTemplate from "../prompts/system/judgment-local.md" with { type: "text" };
 import { tinyModelClient } from "../tiny/title-client";
@@ -89,6 +89,8 @@ export interface JudgmentUsage {
 	api: string;
 	provider: string;
 	model: string;
+	billing?: AssistantMessage["billing"];
+	responseId?: string;
 	usage: Usage;
 	stopReason: AssistantMessage["stopReason"];
 	errorMessage?: string;
@@ -911,6 +913,7 @@ export class ChainJudge implements Judge {
 					api: attempt.api,
 					provider: attempt.provider,
 					model: attempt.model,
+					...callIdentity(attempt),
 					usage: attempt.usage,
 					stopReason: attempt.stopReason,
 					errorMessage: attempt.errorMessage,

@@ -300,7 +300,7 @@ import {
 import { describeUsageFallback, earliestUsageReset } from "./session/retry-fallback-reason";
 import { kUsageLimitRequestProvider } from "./session/turn-recovery";
 import { getReadableCompactionEntry, getRestorableSessionModels } from "./session/session-context";
-import { completionRecord, journalCompletion } from "./session/model-usage-journal";
+import { callIdentity, completionRecord, journalCompletion } from "./session/model-usage-journal";
 import { extractSessionInit, SessionManager } from "./session/session-manager";
 import { customSessionStorage } from "./session/session-storage";
 import { cfgOffline } from "./config/auxiliary-model-policy";
@@ -2957,6 +2957,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						api: message.api,
 						provider: message.provider,
 						model: message.model,
+						...callIdentity(message),
 						usage: message.usage,
 						stopReason: message.stopReason,
 						errorMessage: message.errorMessage,

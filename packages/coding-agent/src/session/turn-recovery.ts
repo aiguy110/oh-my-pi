@@ -85,7 +85,7 @@ import {
 	parseComposerPrediction,
 	renderComposerPredictionPrompt,
 } from "./composer-prediction";
-import { COMPLETION_TEXT_MAX_CHARS, completionRecord } from "./model-usage-journal";
+import { COMPLETION_TEXT_MAX_CHARS, callIdentity, completionRecord } from "./model-usage-journal";
 import {
 	classifyPreciseStop,
 	extractPreciseTurnFacts,
@@ -1762,6 +1762,7 @@ export class TurnRecovery {
 								api: usageMessage.api,
 								provider: usageMessage.provider,
 								model: usageMessage.model,
+								...callIdentity(usageMessage),
 								usage: usageMessage.usage,
 								stopReason: usageMessage.stopReason,
 								errorMessage: usageMessage.errorMessage,

@@ -41,3 +41,17 @@ export function withResponseCredential(
 	if (!onResponse || credentialId === undefined) return onResponse;
 	return (response, model, signal) => onResponse({ ...response, credentialId }, model, signal);
 }
+
+/**
+ * Report, for every response, whether Anthropic served it from a subscription's
+ * paid extra usage rather than its allowance.
+ */
+export function withExtraUsageNotice(
+	onResponse: StreamOptions["onResponse"],
+	notice: (inUse: boolean) => void,
+): NonNullable<StreamOptions["onResponse"]> {
+	return (response, model, signal) => {
+		notice(response.headers["anthropic-ratelimit-unified-overage-in-use"]?.trim() === "true");
+		return onResponse?.(response, model, signal);
+	};
+}

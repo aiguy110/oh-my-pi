@@ -289,6 +289,9 @@ export interface ModelUsageEntry extends SessionEntryBase {
 	api: string;
 	provider: string;
 	model: string;
+	/** The answering account's billing and the provider's response id, as on the call's message. */
+	billing?: AssistantMessage["billing"];
+	responseId?: string;
 	usage: Usage;
 	stopReason: StopReason;
 	errorMessage?: string;

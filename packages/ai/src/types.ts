@@ -1940,6 +1940,12 @@ export interface RefusalTimeline {
 	readonly events: readonly RefusalStreamEvent[];
 }
 
+/**
+ * How a request's account is billed: its subscription's allowance, the paid
+ * extra usage of a subscription, or metered per token.
+ */
+export type CallBilling = "subscription" | "extraUsage" | "payPerUse";
+
 export interface AssistantMessage {
 	role: "assistant";
 	content: (
@@ -1956,6 +1962,8 @@ export interface AssistantMessage {
 	model: string;
 	/** Stored credential row that produced this turn; absent for external or unknown keys. */
 	credentialId?: number;
+	/** How the account that served this turn is billed; absent when the credential does not say. */
+	billing?: CallBilling;
 	contextSnapshot?: ContextSnapshot;
 	retryRecovery?: AssistantRetryRecovery;
 	responseId?: string; // Provider-specific response/message identifier when the upstream API exposes one

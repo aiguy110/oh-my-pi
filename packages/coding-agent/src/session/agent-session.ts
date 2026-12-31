@@ -660,7 +660,7 @@ import {
 	type SessionDumpLiveState,
 } from "./session-dump-format";
 import { collectSubSessions, type SubSession } from "./sub-sessions";
-import { completionRecord, journalCompletion } from "./model-usage-journal";
+import { callIdentity, completionRecord, journalCompletion } from "./model-usage-journal";
 import {
 	type BranchSummaryEntry,
 	COMMITTED_HEAD_CUSTOM_TYPE,
@@ -8815,6 +8815,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					api: message.api,
 					provider: message.provider,
 					model: message.model,
+					...callIdentity(message),
 					usage: message.usage,
 					stopReason: message.stopReason,
 					errorMessage: message.errorMessage,
@@ -15770,6 +15771,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					api: message.api,
 					provider: message.provider,
 					model: message.model,
+					...callIdentity(message),
 					usage: message.usage,
 					stopReason: message.stopReason,
 					errorMessage: message.errorMessage,

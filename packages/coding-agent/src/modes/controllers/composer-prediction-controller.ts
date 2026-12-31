@@ -13,7 +13,7 @@ import {
 	parseComposerPredictionReply,
 	renderComposerPredictionPrompt,
 } from "../../session/composer-prediction";
-import { COMPLETION_TEXT_MAX_CHARS, completionRecord } from "../../session/model-usage-journal";
+import { COMPLETION_TEXT_MAX_CHARS, callIdentity, completionRecord } from "../../session/model-usage-journal";
 import { isAdvisorCard } from "../../session/queued-messages";
 import { cfgComposerPredictionAlternatives, cfgComposerPredictionTimeoutMs, cfgComposerPredictions } from "../settings";
 import type { InteractiveModeContext } from "../types";
@@ -335,6 +335,7 @@ export class ComposerPredictionController {
 					api: message.api,
 					provider: message.provider,
 					model: message.model,
+					...callIdentity(message),
 					usage: message.usage,
 					stopReason: message.stopReason,
 					errorMessage: message.errorMessage,

@@ -52,6 +52,11 @@ PRs that are not merged yet.
   instead of through a running daemon that predates #23331. If upstream raises
   the version for its own change, take a higher number. Offerable upstream with
   #23331; not yet proposed.
+- `feat(ai): record how each call is billed` stamps `billing` (`subscription`,
+  `extraUsage`, `payPerUse`) on every assistant message from the credential that
+  served it, and copies it with `responseId` onto `model_usage` entries. Tandem's
+  call records read both from the transcripts. Offerable upstream; not yet
+  proposed.
 
 Tandem-only commits (never upstream):
 
