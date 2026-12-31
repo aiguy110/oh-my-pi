@@ -436,3 +436,21 @@ cancellation in `AgentSession`, idle-shake savings threshold in
 `SessionMaintenance`, subagent `compactionBoundaries` in `task/executor.ts`)
 merged cleanly. 19.9.0 changes nothing under `modes/acp` and covers no carried
 PR.
+
+19.9.1 added ACP session titles (`session/set_title`, a client thread recorded
+in the session header) and reworked session opening in `modes/acp/acp-agent.ts`.
+`resumeSession` now goes through `#loadManagedSession`, which locks per thread
+and session (`#withStoredSession`, `#serialize`). The handle map writer
+(`#findHandleSession`, `#rememberHandleSession`) gave way to
+`#currentSessions`, and the bootstrap title update moved into `#publishTitle`.
+#15043 conflicted there: `resumeSession` keeps its `subagents.announceAll()`
+before the new loader, and `#emitBootstrapUpdates` calls `#publishTitle` and
+then `subagents.reportStates()`. In the read-only Collab-room commit,
+`#closeManagedSession` keeps upstream's locks while prompt cancellation stays
+in `#disposeSessionRecord`, beside the room shutdown. The appended-system-prompt
+commit now passes `_meta` through upstream's `#loadManagedSession` to
+`#openStoredSession`. Upstream no longer sends `session_info_update` for an
+untitled session, so five transport tests in `acp-agent.test.ts` timed out
+waiting for it: `connect` now treats `available_commands_update` as the end of
+bootstrap, folded into the steering and `compaction_update` test commit (and
+carried through the paused-run steer commit). 19.9.1 covers no carried PR.
