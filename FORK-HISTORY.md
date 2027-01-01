@@ -454,3 +454,14 @@ untitled session, so five transport tests in `acp-agent.test.ts` timed out
 waiting for it: `connect` now treats `available_commands_update` as the end of
 bootstrap, folded into the steering and `compaction_update` test commit (and
 carried through the paused-run steer commit). 19.9.1 covers no carried PR.
+
+19.9.2 changed `SlashCommandHostFeature` to finer-grained host capabilities
+(`setPlanMode`, `reviewPlan`, `runLoopCommand`, `runGoalCommand`,
+`startGuidedGoal`, `runTanCommand`), which rewrote `ACP_HOST_FEATURES` in
+`modes/acp/acp-agent.ts` beside the Yolo mode commit's new `ACP_YOLO_MODE_ID`;
+the resolution keeps upstream's table and adds the constant. The subagent
+prompting commit conflicted in `session/agent-session-types.ts`, where upstream
+added `CustomPromptOptions` at the spot of the fork's `TurnObservationContext`;
+both stay. Upstream's other changes in carried files (`AgentSession`,
+`SessionMaintenance`, `turn-recovery.ts`, `ai/src/types.ts`) merged cleanly.
+19.9.2 covers no carried PR.
